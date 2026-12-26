@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  accuracyToFeatureCollection,
+  createGroundCircle,
   currentLocationToFeatureCollection,
   pointsToFeatureCollection,
   trackedDevicesToFeatureCollection
@@ -18,8 +20,7 @@ import {
 } from "../../assets/js/map/earth-layer.js";
 import {
   DevicesStore,
-  getDeviceRefreshDelay,
-  getDeviceRefreshStatus
+  getDeviceRefreshDelay
 } from "../../assets/js/state/devices-store.js";
 import {
   getSiderealAngle,
@@ -29,12 +30,28 @@ import {
   getSurfaceVector
 } from "../../assets/js/map/solar.js";
 import {
-  escapeHtml,
+  createBaseStyle,
+  createFallbackStyle,
+  FIRST_OVERLAY_LAYER_ID
+} from "../../assets/js/map/base-style.js";
+import {
+  getFlightDuration,
+  getGlobeFitZoom,
+  getOpeningLongitude,
+  getTimezoneLongitude
+} from "../../assets/js/map/camera.js";
+import {
   formatApiErrorDetail,
+  formatDistance,
+  formatLatLng,
+  formatRelativeTime,
   normalizeCoordinates,
   normalizeLongitude
 } from "../../assets/js/utils/formatters.js";
-import { getDevicePresence } from "../../assets/js/ui/controller.js";
+import { interpolateDate } from "../../assets/js/ui/daylight-panel.js";
+import { getDevicePresence } from "../../assets/js/ui/devices-panel.js";
+import { describeDaylight } from "../../assets/js/ui/place-card.js";
+import { validatePlace } from "../../assets/js/ui/places-panel.js";
 
 test("normalizes coordinates into API-safe ranges", () => {
   assert.equal(normalizeLongitude(181), -179);
@@ -64,9 +81,7 @@ test("formats FastAPI validation details for people", () => {
   );
 });
 
-test("escapes popup labels and creates GeoJSON features", () => {
-  assert.equal(escapeHtml('<script>alert("x")</script>'), "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
-
+test("creates GeoJSON features for saved places", () => {
   const collection = pointsToFeatureCollection([
     { id: "one", label: "One", latitude: 10, longitude: 20, color: "#ff8d57", created_at: "2026-01-01" }
   ]);
@@ -117,26 +132,6 @@ test("slows device refreshes when the page is hidden", () => {
   assert.equal(getDeviceRefreshDelay({ hidden: true }), 20_000);
   assert.equal(getDeviceRefreshDelay({ hidden: true, hasActiveRequest: true }), 5_000);
   assert.equal(getDeviceRefreshDelay({ retrying: true }), 8_000);
-});
-
-test("preserves useful tracking feedback while background state is unchanged", () => {
-  assert.equal(getDeviceRefreshStatus(), null);
-  assert.equal(
-    getDeviceRefreshStatus({ previousDeviceCount: 1, deviceCount: 1 }),
-    null
-  );
-  assert.equal(
-    getDeviceRefreshStatus({ hasActiveRequest: true }),
-    "Waiting for the requested location…"
-  );
-  assert.equal(
-    getDeviceRefreshStatus({ hadActiveRequest: true }),
-    "Device status is live. Location timestamps and accuracy are shown below."
-  );
-  assert.equal(
-    getDeviceRefreshStatus({ previousDeviceCount: 0, deviceCount: 1 }),
-    "Device status is live. Location timestamps and accuracy are shown below."
-  );
 });
 
 test("device store publishes requested and removed device state", async () => {
@@ -301,6 +296,114 @@ test("blends from orbital imagery to a readable map as the camera zooms in", () 
   assert.equal(street.atmosphere, 0);
   assert.ok(street.maxDarkness < orbit.maxDarkness);
   assert.equal(getEarthLayerSettings(1.6, 0).glint, 0);
+  // Until the street map has loaded, the imagery stands in for it up to regional zooms.
+  assert.equal(getEarthLayerSettings(5.4, 1, 1).imagery, 0);
+  assert.equal(getEarthLayerSettings(5.4, 1, 0).imagery, 1);
+});
+
+test("fits the whole globe into the space the panels leave free", () => {
+  const open = getGlobeFitZoom({ width: 1440, height: 900 });
+  const withPanel = getGlobeFitZoom({ width: 1440, height: 900, padding: { left: 800 } });
+  const withSheet = getGlobeFitZoom({ width: 390, height: 844, padding: { bottom: 520 } });
+
+  assert.ok(withPanel < open);
+  assert.ok(withSheet < withPanel);
+  // The projected silhouette must match the requested share of the free height.
+  const radius = (512 * 2 ** open) / (2 * Math.PI);
+  const distance = 1.5 * 900;
+  const diameter = (2 * distance * radius) / Math.sqrt(distance ** 2 + 2 * distance * radius);
+  assert.ok(Math.abs(diameter - 900 * 0.86) < 1e-6);
+});
+
+test("opens on the user's region, turned a little towards the Sun", () => {
+  assert.equal(getTimezoneLongitude(-60), 15);
+  assert.equal(getTimezoneLongitude(300), -75);
+  assert.equal(getOpeningLongitude(15, 20), 20);
+  assert.equal(getOpeningLongitude(15, 120), 39);
+  assert.equal(getOpeningLongitude(170, -120), -166);
+});
+
+test("keeps flights proportionate to the journey", () => {
+  const hop = getFlightDuration({ degrees: 1, zoomChange: 0 });
+  const journey = getFlightDuration({ degrees: 150, zoomChange: 12 });
+
+  assert.ok(hop < 800);
+  assert.ok(journey > hop && journey <= 4_000);
+  assert.equal(journey, getFlightDuration({ degrees: 180, zoomChange: 20 }));
+});
+
+test("restyles the street map with borders and labels above the globe imagery", () => {
+  const style = createBaseStyle({
+    version: 8,
+    sources: {},
+    layers: [
+      { id: "background", type: "background", paint: { "background-color": "#fff" } },
+      { id: "label_country_1", type: "symbol", source: "a", layout: { "text-field": ["get", "name"] }, paint: {} },
+      { id: FIRST_OVERLAY_LAYER_ID, type: "line", source: "a", paint: {} },
+      { id: "water", type: "fill", source: "a", paint: { "fill-color": "#00f" } }
+    ]
+  });
+
+  assert.deepEqual(style.layers.map((layer) => layer.id), ["background", "water", FIRST_OVERLAY_LAYER_ID, "label_country_1"]);
+  assert.equal(style.projection.type, "globe");
+  assert.notEqual(style.layers[1].paint["fill-color"], "#00f");
+  assert.equal(createFallbackStyle().projection.type, "globe");
+});
+
+test("draws accuracy circles at their true size on the ground", () => {
+  const centre = { latitude: 60, longitude: 10 };
+  const ring = createGroundCircle(centre, 1_000);
+  const metresPerDegree = (Math.PI * 6_371_008.8) / 180;
+
+  assert.deepEqual(ring[0], ring.at(-1));
+  for (const [longitude, latitude] of ring) {
+    const north = (latitude - centre.latitude) * metresPerDegree;
+    const east = (longitude - centre.longitude) * metresPerDegree * Math.cos((60 * Math.PI) / 180);
+    assert.ok(Math.abs(Math.hypot(north, east) - 1_000) < 2);
+  }
+
+  const collection = accuracyToFeatureCollection({
+    currentLocation: { ...centre, accuracy: 40 },
+    devices: [{ latest_location: null }, { latest_location: { ...centre, accuracy: 0 } }, { latest_location: { ...centre, accuracy: 9 } }]
+  });
+  assert.deepEqual(collection.features.map((feature) => feature.properties.kind), ["me", "device"]);
+});
+
+test("writes coordinates, distances and ages the way people read them", () => {
+  const now = Date.parse("2026-07-21T10:30:00Z");
+
+  assert.equal(formatLatLng(-1.2921, 36.8219), "1.2921° S, 36.8219° E");
+  assert.equal(formatLatLng(38.7223, -9.1393, 2), "38.72° N, 9.14° W");
+  assert.equal(formatDistance(7.5), "8 m");
+  assert.equal(formatDistance(1_540), "1.5 km");
+  assert.equal(formatDistance(25_400), "25 km");
+  assert.equal(formatRelativeTime("2026-07-21T10:29:40Z", now), "just now");
+  assert.equal(formatRelativeTime("2026-07-21T10:25:00Z", now), "5 minutes ago");
+  assert.equal(formatRelativeTime("2026-07-20T10:00:00Z", now), "yesterday");
+  assert.match(formatRelativeTime("2026-06-01T10:00:00Z", now), /2026/);
+});
+
+test("explains what is wrong with a place before it is sent", () => {
+  assert.equal(validatePlace({ label: "", latitude: 1, longitude: 1 }).field, "label");
+  assert.equal(validatePlace({ label: "A", latitude: 91, longitude: 1 }).field, "latitude");
+  assert.equal(validatePlace({ label: "A", latitude: Number.NaN, longitude: 1 }).field, "latitude");
+  assert.equal(validatePlace({ label: "A", latitude: 1, longitude: -181 }).field, "longitude");
+  assert.equal(validatePlace({ label: "A", latitude: 0, longitude: 0 }), null);
+});
+
+test("describes the light at a place", () => {
+  assert.deepEqual([40, 2, -5, -30].map((elevation) => describeDaylight(elevation).icon), ["sun", "sun", "moon", "moon"]);
+  assert.match(describeDaylight(40).text, /40°/);
+  assert.equal(describeDaylight(-30).text, "Night");
+});
+
+test("glides through the seasons without spinning through every night", () => {
+  const from = new Date("2026-01-01T09:00:00Z");
+  const to = new Date("2026-06-30T09:00:00Z");
+
+  assert.equal(interpolateDate(from, to, 0).getTime(), from.getTime());
+  assert.equal(interpolateDate(from, to, 1).getTime(), to.getTime());
+  for (const progress of [0.1, 0.37, 0.8]) assert.equal(interpolateDate(from, to, progress).getUTCHours(), 9);
 });
 
 test("uses the sharpest night-lights texture the GPU can hold", () => {

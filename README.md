@@ -2,19 +2,22 @@
 
 A private, self-hosted globe for placing and managing points, locating your own Android devices on demand, and watching the real day/night cycle move across a photographic Earth.
 
-![Earth Marker Studio showing the globe at dusk over Europe and Africa, with the workspace side panel](docs/screenshots/app-overview.png)
+![Earth Marker Studio showing the globe at dusk over Europe and Africa, with the Places panel open](docs/screenshots/app-overview.png)
 
 ## Features
 
 - Python backend using FastAPI
 - MapLibre GL JS front end with globe projection
+- a full-bleed globe with a slim tool rail and one floating panel, which become a tab bar and a swipeable sheet on phones
+- a globe that appears from a small preview and sharpens in place, without a loading screen or dropped frames
 - astronomically accurate live day/night terminator with a smooth solar-elevation twilight gradient, rendered per pixel on the GPU and covering the poles
 - photographic globe from orbit: NASA Blue Marble imagery, Black Marble city lights at night, sun glint on the oceans, a sun-lit atmosphere, and a sidereal starfield, fading into the vector map as you zoom in
 - smooth frame-synchronised auto-rotation that eases back in after you interact
-- UTC date and time simulation controls for exploring seasonal daylight
-- OSM-derived vector map styling via OpenFreeMap
+- daylight controls in your local time (UTC alongside): scrub or play a day, or glide to a solstice or equinox
+- place cards on the globe with coordinates, current daylight, and actions
+- a dark street map with English labels, derived from OpenFreeMap's OSM vector tiles; the globe keeps working without it
 - persisted point storage in `data/points.json`
-- add, edit, move, and remove point workflows from both the map and the side panel
+- add, edit, move, and remove point workflows from both the map and the panel, with undo
 - modular frontend and backend code instead of a single browser script
 - atomic JSON persistence and validated API payloads
 - responsive desktop/mobile controls with reduced-motion support
@@ -41,6 +44,13 @@ A private, self-hosted globe for placing and managing points, locating your own 
 .
 ├── assets/
 │   ├── js/
+│   │   ├── api/        # HTTP client
+│   │   ├── location/   # browser geolocation
+│   │   ├── map/        # globe, camera, map style, Sun
+│   │   ├── state/      # places and devices stores
+│   │   ├── ui/         # shell, panels, place card, messages
+│   │   ├── utils/
+│   │   └── main.js     # wires everything together
 │   ├── styles/
 │   └── textures/
 ├── android/
@@ -96,7 +106,7 @@ Install Android SDK 36 and Java 17, then run:
 ./scripts/build_android.sh
 ```
 
-This produces an installable, debug-signed personal APK at `downloads/earth-tracker.apk`. While the FastAPI app is running, the same file is available at `/downloads/earth-tracker.apk` and the website shows a Download APK button.
+This produces an installable, debug-signed personal APK at `downloads/earth-tracker.apk`. While the FastAPI app is running, the same file is available at `/downloads/earth-tracker.apk` and Devices → Pair a phone shows a Download app button.
 
 The debug signature is suitable for personal sideloading. Keep the same signing key if you want later APKs to install as updates over the existing app.
 Debug builds allow plain HTTP only so a phone can reach a private LAN address during local testing; release builds reject cleartext traffic. Prefer HTTPS or an encrypted private network whenever possible because device credentials and coordinates are sensitive.
@@ -126,8 +136,8 @@ EARTH_GLOBE_ADMIN_TOKEN='replace-with-a-long-random-secret' \
 
 Then:
 
-1. Open the website and paste the control key into Workspace access. This unlocks both saved points and Android devices.
-2. Create a one-time pairing code.
+1. Open the website, choose Places or Devices, and paste the control key. This unlocks both.
+2. In Devices, choose Pair a phone and create a one-time pairing code.
 3. Install and open Earth Tracker on the phone.
 4. Enter the server base address, device name, and pairing code.
 5. Grant precise location, choose Allow all the time, allow notifications, and disable battery restrictions for Earth Tracker.
@@ -141,7 +151,7 @@ The foreground connection and retry protocol are designed for reliable personal 
 
 ## Workspace access and upgrades
 
-Since version 0.4, **all** point reads and writes are protected by the same control key used for device administration, so API scripts must include `Authorization: Bearer <control-key>` for `/api/points`. Version 0.5 replaces the day/night overlay with the GPU globe layer described below and needs no data migration. After any update, reload the browser to load the new versioned frontend modules; existing point files and device registrations continue to work.
+Since version 0.4, **all** point reads and writes are protected by the same control key used for device administration, so API scripts must include `Authorization: Bearer <control-key>` for `/api/points`. Version 0.5 replaces the day/night overlay with the GPU globe layer described below, and version 0.6 redesigns the interface; neither needs a data migration. After any update, reload the browser to load the new versioned frontend modules; existing point files and device registrations continue to work.
 
 The browser exchanges the control key for a random session cookie; the key is cleared from the form and never written to browser storage. Sessions are stored as hashes in SQLite, expire after eight hours, and use `HttpOnly`, `SameSite=Strict`, and `Secure` on HTTPS. Lock revokes the session and clears visible points, device details, browser geolocation, and the selected map view. Other open tabs are notified. Changing the server control key and restarting invalidates sessions issued under the old key.
 
@@ -157,19 +167,47 @@ Point storage uses cross-process file locks on a local filesystem and an atomic 
 
 `assets/js/map/earth-layer.js` is a MapLibre custom WebGL layer drawn above the base map and below labels. While MapLibre renders the globe, it draws a full latitude/longitude sphere (so the polar caps beyond Web Mercator's ±85.05° are lit correctly). Once MapLibre switches to flat rendering at high zoom, it instead shades every screen pixel by intersecting its camera ray with the ground, using a projection re-based on the view centre in float64; a world-spanning mesh cannot be projected precisely enough in float32 at street level and would leave the far edge of pitched views unshaded. Both paths share one lighting function, which blends:
 
-- satellite imagery at low zoom, fading out between zoom 3.2 and 5 in favour of the vector map
-- night shading from the true solar elevation of every pixel, with a warm dusk band and a darker night when seen from orbit
+- satellite imagery at low zoom, fading out between zoom 3.6 and 5.4 in favour of the vector map
+- night shading from the true solar elevation of every pixel, with a warm dusk band; moonlit land stays faintly visible from orbit, and the shading is gone by zoom 7 so streets stay readable
 - city lights that switch on through civil twilight, sampled bicubically from an 8192 px texture (4096 px on GPUs with smaller texture limits); each pixel measures how many CSS pixels one texel covers and the lights are fully gone before that reaches 3, so the ~5 km data is never magnified into a smear
 - a specular sun glint on water, masked to oceans and lakes
 - a ray-marched atmosphere lit by the Sun (so the limb is only bright where it is day), faint night-side airglow, and stars fixed to Greenwich sidereal time
 
-From orbit the globe is label-free: country, ocean, and city labels of the default style fade in between zoom 2.2 and 4.4. Auto-rotation advances the camera every animation frame, pauses while you drag, zoom, or fly to a place, resumes just under a second after you let go, and eases back up to full speed instead of jumping.
+Labels arrive in order of importance as you descend: large countries from orbit, then smaller ones, seas, capitals, and cities. Auto-rotation and the glides that make room for a panel share one camera update per animation frame. Rotation pauses while you drag, zoom, or fly to a place, resumes just under a second after you let go, and eases back up to full speed.
 
-Textures are decoded off the main thread with `createImageBitmap` and are served by the app itself from `assets/textures` rather than fetched from an external imagery service. The equirectangular textures in `assets/textures` are generated from public-domain sources (NASA Blue Marble Next Generation, NASA Black Marble 2016, Natural Earth 1:50m land and lakes). Rebuild them with:
+Loading is progressive. A 65 KB preview reveals the globe, then the sharp day (5400 px), night, and water textures are uploaded one 256-row strip per frame and faded in, so no single frame has to absorb a whole texture. Street-map tiles are only requested once the camera comes close enough to need them. If the street map cannot be loaded, the globe says so and carries on alone.
+
+Textures are decoded off the main thread with `createImageBitmap` and are served by the app itself from `assets/textures` rather than fetched from an external imagery service. The equirectangular textures in `assets/textures` are generated from public-domain sources (NASA Blue Marble Next Generation, NASA Black Marble 2016, Natural Earth 1:50m land and lakes). Large lakes that Blue Marble leaves pure black are given a deep-water colour. Rebuild them with:
 
 ```bash
 uv run --with pillow python scripts/build_globe_textures.py
 ```
+
+## Adding a feature
+
+The interface does not know its tools by name, so a new one (routing, for example) needs no changes to navigation, motion, or the mobile layout.
+
+**A tool with its own panel.** Add a section to `#panel` in `index.html`, with an icon name from `assets/js/ui/icons.js`. It gets a rail button on desktop and a tab on phones. `data-private` puts it behind the workspace lock.
+
+```html
+<section class="tool" data-tool="routes" data-label="Routes" data-icon="route" data-private hidden>
+  <header class="tool__header"><h2>Routes</h2></header>
+  <div class="tool__body">…</div>
+</section>
+```
+
+**An action on a place.** Register it once and it appears on the card of every place it applies to, whether that is a clicked spot, a saved place, a device, or your own location:
+
+```js
+registerPlaceAction({
+  label: "Directions",
+  icon: "route",
+  when: (place) => place.kind !== "draft",
+  run: (place) => routes.planTo(place)
+});
+```
+
+`main.js` connects panels, stores, and the map. Panels only receive data and report what the user did, and the map only emits events. Colours, spacing, and motion are custom properties at the top of `assets/styles/app.css`. Module imports carry a `?v=` version; raise it in every import and in `index.html` when you release.
 
 ## Quality checks
 
@@ -236,17 +274,17 @@ curl -X PUT http://127.0.0.1:8132/api/points/<point-id> \
 
 ## Interaction model
 
-- Click the globe to prefill latitude and longitude
-- Shift-click the globe to create a point instantly using the current form values
-- Use `Find my location` to request browser geolocation, show the live device marker, and center on it
-- Click a point on the globe or an `Edit` action in the list to enter edit mode
-- Drag a point on the globe to move it
-- Alt-click a point on the globe or use the remove action in the list to delete it
-- Use `Remove all saved points` to clear the persisted collection in one action
-- Use the section shortcuts to jump to the editor, saved points, Android devices, or solar controls
-- Filter the saved-point list by label without hiding other points on the globe
-- Toggle auto-rotate on or off from the control panel
-- Keep `Live time` enabled to follow the current Sun position, or disable it to simulate another UTC date and time
+- Click the globe to see a spot's coordinates and daylight, and save it from its card
+- Shift-click the globe to save a place at once
+- Click a place or device to see its card; choose it in the list to fly there
+- Drag a place to move it, or Alt-click it to remove it; both can be undone
+- While adding or editing a place, click the globe to set its position
+- Search places by name without hiding the others on the globe
+- `Show all places on the globe` in the panel header frames every saved place
+- The buttons on the globe pause rotation, show the whole globe, find your location, face north, and zoom
+- Open Daylight, or the clock in the corner, to scrub or play the day, jump to a date, solstice, or equinox, and return to live time
+- `Esc` closes whatever is open; on phones, swipe the sheet down
+- Help lists these shortcuts
 
 ## Notes
 
@@ -255,7 +293,7 @@ curl -X PUT http://127.0.0.1:8132/api/points/<point-id> \
 - Device registrations, requests, and location samples persist in `data/tracking.sqlite3` and are intentionally excluded from Git.
 - The browser uses an expiring HttpOnly session cookie. API scripts can continue to use the control key as a Bearer header.
 - Browser geolocation generally requires `https` or `localhost`; insecure remote `http` access may not allow the current-location feature.
-- Location access is requested only after selecting `Find my location`.
+- Location access is requested only after selecting the location button.
 - Attribution is shown in the map UI for OpenFreeMap, OpenStreetMap contributors, and NASA imagery.
 - Solar calculations run locally in the browser and require no external astronomy service.
 - Writes to `data/points.json` use an atomic replace so interrupted writes cannot leave a partially written JSON document.

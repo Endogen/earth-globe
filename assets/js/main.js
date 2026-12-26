@@ -1,663 +1,758 @@
-import { ApiClient } from "./api/client.js?v=0.5.0";
-import { LocationService } from "./location/service.js?v=0.5.0";
-import { MapController } from "./map/controller.js?v=0.5.0";
-import {
-  DevicesStore,
-  getDeviceRefreshDelay,
-  getDeviceRefreshStatus
-} from "./state/devices-store.js?v=0.5.0";
-import { PointsStore } from "./state/points-store.js?v=0.5.0";
-import { UiController } from "./ui/controller.js?v=0.5.0";
-import { formatCoordinates } from "./utils/formatters.js?v=0.5.0";
+import { ApiClient } from "./api/client.js?v=0.6.0";
+import { LocationService } from "./location/service.js?v=0.6.0";
+import { easeInOutCubic } from "./map/camera.js?v=0.6.0";
+import { MapController } from "./map/controller.js?v=0.6.0";
+import { DevicesStore, getDeviceRefreshDelay } from "./state/devices-store.js?v=0.6.0";
+import { PointsStore } from "./state/points-store.js?v=0.6.0";
+import { DaylightPanel, interpolateDate } from "./ui/daylight-panel.js?v=0.6.0";
+import { DevicesPanel } from "./ui/devices-panel.js?v=0.6.0";
+import { byId, whileBusy } from "./ui/dom.js?v=0.6.0";
+import { confirmAction, toast } from "./ui/feedback.js?v=0.6.0";
+import { hydrateIcons, setIcon } from "./ui/icons.js?v=0.6.0";
+import { createPlaceCard, describeDaylight, registerPlaceAction } from "./ui/place-card.js?v=0.6.0";
+import { PlacesPanel } from "./ui/places-panel.js?v=0.6.0";
+import { Shell } from "./ui/shell.js?v=0.6.0";
+import { formatDistance, formatLatLng, formatRelativeTime } from "./utils/formatters.js?v=0.6.0";
+
+const ZOOM_STEP = 0.9;
+const TIME_JUMP_MS = 1_100;
+// "Play the day" runs a full day in this many seconds.
+const DAY_PLAYBACK_SECONDS = 24;
+const CLOCK_REFRESH_MS = 1_000;
+const CREDITS_MS = 6_000;
+
+hydrateIcons();
+// Remove credentials saved by older versions; sessions now use an HttpOnly cookie.
+try { globalThis.sessionStorage?.removeItem("earth-globe-tracking-token"); } catch { /* Storage can be blocked. */ }
 
 const apiClient = new ApiClient();
 const locationService = new LocationService();
-const ui = new UiController();
 const pointsStore = new PointsStore(apiClient);
 const devicesStore = new DevicesStore(apiClient);
-// Remove credentials saved by older versions; sessions now use an HttpOnly cookie.
-try { globalThis.sessionStorage?.removeItem("earth-globe-tracking-token"); } catch { /* Storage can be blocked. */ }
-ui.setAppReady(false);
-ui.elements.trackingUnlock.disabled = true;
+const shell = new Shell();
+const map = new MapController({ containerId: "map" });
 
-let appConfig = null;
-let currentPoints = [];
-let editingPointId = null;
+let config = null;
+let points = [];
+let devices = [];
 let currentLocation = null;
-let currentDevices = [];
-let solarLive = true;
-let solarTimer = null;
-let deviceRefreshTimer = null;
-let trackingUnlocked = false;
+let unlocked = false;
+// Bumped whenever access changes, so responses that belong to an earlier session are dropped.
 let accessGeneration = 0;
-const accessChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("earth-workspace-access") : null;
-accessChannel?.addEventListener("message", () => {
-  clearWorkspaceAccess();
-  ui.setStatus("Workspace locked in another tab.");
-});
-apiClient.addEventListener("unauthorized", () => {
-  clearWorkspaceAccess();
-  ui.setStatus("Your session expired. Unlock the workspace to continue.", "error");
+let deviceRefreshTimer = null;
+/** The place whose card is open: { kind: "draft" | "point" | "device" | "me", id?, latitude?, longitude? } */
+let selection = null;
+/** The place being written: { id: string | null }, or null while the list is showing. */
+let editing = null;
+/** A spot chosen while locked; the editor opens on it after unlocking. */
+let pendingDraft = null;
+
+const sun = { live: true, date: new Date(), playing: false, frame: null };
+
+// ---------------------------------------------------------------------------------------------------------
+// Panels
+
+const placesPanel = new PlacesPanel({
+  onNew: () => startEditor({ latitude: null, longitude: null }),
+  onShow: (id) => {
+    const point = findPoint(id);
+    if (!point) return;
+    closeSheet();
+    map.focusPoint(point);
+    select({ kind: "point", id });
+  },
+  onEdit: (id) => editPoint(id),
+  onRemove: (id) => removePoint(id),
+  onRemoveAll: removeAllPoints,
+  onFrame: () => {
+    closeSheet();
+    select(null);
+    map.framePoints();
+  },
+  onDraftChange: (draft) => showDraft(draft),
+  onSubmit: savePlace,
+  onCancel: () => stopEditor()
 });
 
-const mapController = new MapController({
-  containerId: "map",
-  onCoordinatePick: ({ latitude, longitude }) => {
-    if (!trackingUnlocked) { ui.setStatus("Unlock the workspace to save a location."); return; }
-    ui.prefillCoordinates({ latitude, longitude });
-    ui.setStatus(`Coordinates selected: ${formatCoordinates(latitude, longitude)}. Review the form and save when ready.`);
+const devicesPanel = new DevicesPanel({
+  onPair: () => shell.showView("devices", "pairing"),
+  onPairingClose: closePairing,
+  onCreateCode: createPairingCode,
+  onCopyCode: copyPairingCode,
+  onRequest: requestDeviceLocation,
+  onShow: showDevice,
+  onRemove: removeDevice
+});
+
+const daylightPanel = new DaylightPanel({
+  onScrub: (date) => {
+    stopSunAnimation();
+    setSun(date, { live: false });
   },
-  onQuickAddRequest: async ({ latitude, longitude }) => {
-    await createPoint(buildQuickAddPayload(latitude, longitude), `Point saved from the globe at ${formatCoordinates(latitude, longitude)}.`);
-  },
-  onPointSelect: (point) => {
-    enterEditMode(point, true);
-  },
-  onPointMoveRequest: async ({ pointId, latitude, longitude }) => {
-    await movePoint(pointId, latitude, longitude);
-  },
-  onPointRemoveRequest: async (pointId) => {
-    await removePoint(pointId, "Removed point from the globe:");
+  onJump: (date) => glideSunTo(date, { live: false }),
+  onTogglePlay: togglePlayback,
+  onNow: () => glideSunTo(new Date(), { live: true }),
+  onOpen: () => shell.open("daylight")
+});
+
+registerPlaceAction({
+  label: "Save place",
+  icon: "pin",
+  primary: true,
+  when: (place) => place.kind === "draft" && unlocked,
+  run: (place) => startEditor(place)
+});
+registerPlaceAction({
+  label: "Unlock to save",
+  icon: "lock",
+  primary: true,
+  when: (place) => place.kind === "draft" && !unlocked,
+  run: (place) => {
+    pendingDraft = { latitude: place.latitude, longitude: place.longitude };
+    shell.open("places");
+    byId("control-key").focus({ preventScroll: true });
   }
 });
-
-pointsStore.subscribe((points) => {
-  currentPoints = points;
-  ui.renderPoints(points, editingPointId);
-  if (mapController.map) {
-    mapController.setPoints(points);
-  }
+registerPlaceAction({
+  label: "Edit",
+  icon: "edit",
+  when: (place) => place.kind === "point",
+  run: (place) => editPoint(place.id)
+});
+registerPlaceAction({
+  label: "Locate now",
+  icon: "target",
+  when: (place) => place.kind === "device",
+  run: (place) => requestDeviceLocation(place.id)
+});
+registerPlaceAction({
+  label: "Zoom in",
+  icon: "plus",
+  when: () => (map.map?.getZoom() ?? 0) < 11,
+  run: (place) => map.focusPoint(place)
+});
+registerPlaceAction({
+  label: "Remove",
+  icon: "trash",
+  iconOnly: true,
+  when: (place) => place.kind === "point",
+  run: (place) => removePoint(place.id)
 });
 
-devicesStore.subscribe((devices) => {
-  currentDevices = devices;
-  ui.renderDevices(devices);
-  if (mapController.map) {
-    mapController.setTrackedDevices(devices);
-  }
+pointsStore.subscribe((next) => {
+  points = next;
+  placesPanel.setPoints(points);
+  map.setPoints(points);
+  if (selection?.kind === "point") select(findPoint(selection.id) ? selection : null);
 });
 
-ui.bind({
-  onSubmit: async (payload) => {
-    if (editingPointId) {
-      await updatePoint(editingPointId, payload);
-      return;
-    }
-
-    await createPoint(payload, `Point saved at ${formatCoordinates(payload.latitude, payload.longitude)}.`);
-  },
-  onEditPoint: (pointId) => {
-    const point = currentPoints.find((item) => item.id === pointId);
-    if (!point) {
-      ui.setStatus("The selected point no longer exists.", "error");
-      return;
-    }
-
-    enterEditMode(point, true);
-  },
-  onRemovePoint: async (pointId) => {
-    await removePoint(pointId, "Removed point from the list:");
-  },
-  onRotationToggle: (enabled) => {
-    mapController.setRotationEnabled(enabled);
-    ui.setStatus(enabled ? "Auto-rotate enabled." : "Auto-rotate disabled.");
-  },
-  onCenterCurrentLocation: async () => {
-    await centerOnCurrentLocation();
-  },
-  onZoomIn: () => mapController.zoomIn(),
-  onZoomOut: () => mapController.zoomOut(),
-  onFramePoints: () => {
-    mapController.framePoints(currentPoints);
-    ui.setStatus(currentPoints.length ? "Framed saved points on the globe." : "Add a point before framing the globe.");
-  },
-  onResetView: () => {
-    mapController.resetView();
-    ui.setStatus("Reset the camera to the default global view.");
-  },
-  onClearForm: () => {
-    exitEditMode();
-    ui.setStatus("Returned to create mode.");
-  },
-  onClearAllPoints: async () => {
-    await clearAllPoints();
-  },
-  onSolarLiveToggle: (enabled) => {
-    setSolarLive(enabled);
-    ui.setStatus(
-      enabled
-        ? "Following the Sun in real time."
-        : "Solar simulation enabled. Choose a UTC date and time to move the terminator."
-    );
-  },
-  onSolarSimulationChange: () => {
-    if (!solarLive) {
-      updateSolarCycle(ui.getSolarSimulationDate());
-    }
-  },
-  onSolarNow: () => {
-    setSolarLive(true);
-    ui.setStatus("Returned to the live astronomical day and night cycle.", "success");
-  },
-  onUnlockTracking: async (token) => {
-    await unlockTracking(token, true);
-  },
-  onLockTracking: () => {
-    return lockTracking();
-  },
-  onCreatePairingCode: async (deviceName) => {
-    await createDevicePairingCode(deviceName);
-  },
-  onCopyPairingCode: async (pairingCode) => {
-    await copyDevicePairingCode(pairingCode);
-  },
-  onRequestDeviceLocation: async (deviceId) => {
-    await requestTrackedDeviceLocation(deviceId);
-  },
-  onShowDevice: (deviceId) => {
-    showTrackedDevice(deviceId);
-  },
-  onRemoveDevice: async (deviceId) => {
-    await removeTrackedDevice(deviceId);
-  }
+devicesStore.subscribe((next) => {
+  devices = next;
+  devicesPanel.render(devices);
+  map.setTrackedDevices(devices);
+  if (selection?.kind === "device" && !findDevice(selection.id)) select(null);
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// Page controls
+
+shell.addEventListener("layout", () => map.setPadding(shell.getPadding()));
+shell.addEventListener("toolchange", ({ detail }) => {
+  if (detail.tool !== "places" && editing) stopEditor();
+  if (detail.tool !== "devices") closePairing();
+  if (detail.tool === "daylight") refreshSunPanel();
+  if (detail.tool && shell.isSheet && selection) select(null);
+});
+
+byId("zoom-in").addEventListener("click", () => map.zoomBy(ZOOM_STEP));
+byId("zoom-out").addEventListener("click", () => map.zoomBy(-ZOOM_STEP));
+byId("compass").addEventListener("click", () => map.resetNorth());
+byId("reset-view").addEventListener("click", () => {
+  select(null);
+  map.resetView();
+});
+byId("locate-me").addEventListener("click", (event) => whileBusy(event.currentTarget, showMyLocation));
+byId("toggle-rotation").addEventListener("click", () => {
+  map.setRotationEnabled(!map.rotationEnabled);
+  syncRotationButton();
+});
+byId("open-help").addEventListener("click", () => byId("help-dialog").showModal());
+byId("lock-workspace").addEventListener("click", lockWorkspace);
+byId("retry-map").addEventListener("click", () => globalThis.location.reload());
+byId("unlock-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  whileBusy(byId("unlock-button"), () => unlockWorkspace(byId("control-key").value));
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]")) return;
+  if (selection) select(null);
+  else if (editing) stopEditor();
+  else shell.close();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && sun.live) setSun(new Date(), { live: true });
+  if (unlocked) scheduleDeviceRefresh(document.hidden ? null : 0);
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// Globe events
+
+map.addEventListener("pick", ({ detail }) => {
+  const { latitude, longitude, quick } = detail;
+  if (editing) {
+    placesPanel.setPosition({ latitude, longitude });
+    showDraft(placesPanel.getDraft());
+    return;
+  }
+  if (quick && unlocked) {
+    quickAdd({ latitude, longitude });
+    return;
+  }
+  select({ kind: "draft", latitude, longitude });
+});
+map.addEventListener("select", ({ detail }) => {
+  // While a place is being written, a stray click on a marker must not throw the changes away.
+  if (!editing) select(detail);
+});
+map.addEventListener("cardclose", () => select(null));
+map.addEventListener("pointmove", ({ detail }) => movePoint(detail));
+map.addEventListener("pointremove", ({ detail }) => removePoint(detail.id));
+
+let cameraFrame = null;
+map.addEventListener("camera", () => {
+  cameraFrame ??= requestAnimationFrame(() => {
+    cameraFrame = null;
+    if (!map.map) return;
+    const compass = byId("compass");
+    compass.style.setProperty("--bearing", `${-map.map.getBearing()}deg`);
+    if (shell.activeTool === "daylight") daylightPanel.paintTrack(map.getViewCentre());
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// Start
 
 bootstrap().catch((error) => {
   console.error(error);
-  ui.setStatus(error.message || "The app failed to start.", "error");
+  showMapError(error);
 });
 
 async function bootstrap() {
-  ui.setStatus("Loading your globe…");
-  let trackingStatus;
-  [appConfig, trackingStatus] = await Promise.all([
-    apiClient.getConfig(),
-    apiClient.getTrackingStatus()
-  ]);
-
-  const prefersReducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  const mapConfig = {
-    ...appConfig,
-    rotation: {
-      ...appConfig.rotation,
-      enabled: appConfig.rotation.enabled && !prefersReducedMotion
-    }
-  };
-
-  ui.elements.trackingUnlock.disabled = false;
-  ui.setMapTitle(`${appConfig.app_title} · Globe`);
-  ui.exitEditMode(appConfig.default_point_color);
-  ui.elements.rotateToggle.checked = mapConfig.rotation.enabled;
-
-  ui.setAppReady(true);
-  ui.setTrackingLocked(true);
-  const mapReady = mapController.mount(mapConfig).then(() => {
-    mapController.setPoints(currentPoints);
-    mapController.deviceSourceKey = null;
-    mapController.setTrackedDevices(currentDevices);
-    setSolarLive(true);
-  }).catch((error) => {
-    ui.setStatus(`Map unavailable: ${error.message}. You can still use the point editor.`, "error");
-    document.getElementById("map-error").hidden = false;
-  });
-  mapController.setPoints(currentPoints);
-  mapController.setTrackedDevices(currentDevices);
+  shell.setLocked(true);
+  if (!shell.isSheet) shell.open("places");
   bindLocationUpdates();
-  ui.setAppReady(true);
-  ui.setCurrentLocationButtonState({
-    disabled: !locationService.isSupported() || !locationService.isSecureContext(),
-    available: false,
-    message: getLocationUnavailableMessage()
-  });
-  ui.setApkAvailable(trackingStatus.apk_available);
-  ui.setTrackingLocked(true);
-  document.addEventListener("visibilitychange", handleTrackingVisibilityChange);
+  setSun(new Date(), { live: true });
+  setInterval(() => {
+    if (sun.live && !document.hidden) setSun(new Date(), { live: true });
+  }, CLOCK_REFRESH_MS);
 
+  const session = restoreSession();
+  config = await apiClient.getConfig();
+  document.title = config.app_title;
+  apiClient.getTrackingStatus().then(
+    ({ apk_available: available }) => devicesPanel.setApkAvailable(available),
+    () => devicesPanel.setApkAvailable(false)
+  );
+
+  const { baseMapAvailable } = await map.mount(config, { padding: shell.getPadding() });
+  map.setPoints(points);
+  syncRotationButton();
+  // Two frames, so the first complete picture of the globe is on screen before the curtain lifts.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    map.reveal();
+    document.body.dataset.stage = "ready";
+    // On a phone the open credits take up a good part of the view; they stay one tap away.
+    if (shell.isSheet) {
+      setTimeout(() => document.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show"), CREDITS_MS);
+    }
+    if (!baseMapAvailable) {
+      toast("Street details are unavailable right now. The globe still works.", { tone: "error" });
+    }
+  }));
+  await session;
+}
+
+function showMapError(error) {
+  document.body.dataset.stage = "failed";
+  byId("map-error-text").textContent = error.message || "Something went wrong while loading.";
+  byId("map-error").hidden = false;
+}
+
+function syncRotationButton() {
+  const button = byId("toggle-rotation");
+  setIcon(button, map.rotationEnabled ? "pause" : "play");
+  button.setAttribute("aria-pressed", String(map.rotationEnabled));
+  button.dataset.tip = map.rotationEnabled ? "Pause rotation" : "Rotate the globe";
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Workspace access
+
+const accessChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("earth-workspace-access") : null;
+accessChannel?.addEventListener("message", () => {
+  if (!unlocked) return;
+  clearWorkspace();
+  toast("Workspace locked from another tab.");
+});
+apiClient.addEventListener("unauthorized", () => {
+  const wasUnlocked = unlocked;
+  clearWorkspace();
+  if (wasUnlocked) toast("Your session ended. Unlock the workspace to continue.", { tone: "error" });
+});
+
+async function restoreSession() {
   try {
     await apiClient.getSession();
-    await unlockTracking("", false);
+    await loadWorkspace();
   } catch (error) {
-    ui.setStatus(error.status === 401 ? "Explore the globe, or unlock to access saved points and devices." : error.message);
+    if (error.status !== 401) toast(error.message, { tone: "error" });
   }
-  await mapReady;
 }
 
-async function unlockTracking(token, reportError) {
-  const generation = ++accessGeneration;
+async function unlockWorkspace(controlKey) {
+  const errorNode = byId("gate-error");
+  errorNode.hidden = true;
   try {
-    if (reportError) await apiClient.unlock(token.trim());
-    await Promise.all([devicesStore.load(), pointsStore.load()]);
-    if (generation !== accessGeneration) return false;
-    trackingUnlocked = true;
-    ui.setTrackingLocked(false);
-    ui.setTrackingConnection({ connected: true, message: "Workspace unlocked" });
-    ui.setTrackingStatus(currentDevices.length ? "Choose a device to request its location." : "Create a pairing code to add your Android phone.");
-    ui.setStatus("Workspace unlocked. Your session lasts up to eight hours.", "success");
-    scheduleDeviceRefresh();
-    return true;
+    await apiClient.unlock(controlKey.trim());
+    byId("control-key").value = "";
+    await loadWorkspace();
   } catch (error) {
-    if (generation === accessGeneration) {
-      clearWorkspaceAccess();
-      if (reportError) ui.setStatus(error.message || "The workspace could not be unlocked.", "error");
-    }
-    return false;
+    byId("control-key").value = "";
+    errorNode.textContent = error.status === 401 ? "That key is not right. Check it and try again." : error.message;
+    errorNode.hidden = false;
+    byId("control-key").focus();
+    return;
+  }
+  if (unlocked && pendingDraft) {
+    startEditor(pendingDraft);
+    pendingDraft = null;
   }
 }
 
-function clearWorkspaceAccess() {
+async function loadWorkspace() {
+  const generation = ++accessGeneration;
+  await Promise.all([devicesStore.load(), pointsStore.load()]);
+  if (generation !== accessGeneration) return;
+  unlocked = true;
+  shell.setLocked(false);
+  devicesPanel.setConnected(true);
+  if (selection) select(selection);
+  scheduleDeviceRefresh();
+}
+
+/** Forgets everything private: data, forms, the user's position, and where the camera was looking. */
+function clearWorkspace() {
   accessGeneration += 1;
-  trackingUnlocked = false;
-  window.clearTimeout(deviceRefreshTimer);
+  unlocked = false;
+  pendingDraft = null;
+  clearTimeout(deviceRefreshTimer);
   apiClient.cancelPending();
+  stopEditor();
+  select(null);
+  closePairing();
+  placesPanel.clearSearch();
+  byId("control-key").value = "";
   devicesStore.clear();
   pointsStore.reset();
-  mapController.popup?.remove();
-  mapController.resetView({ animate: false });
   locationService.stopTracking();
   currentLocation = null;
-  mapController.setCurrentLocation(null);
-  ui.setCurrentLocationButtonState({
-    disabled: !locationService.isSupported() || !locationService.isSecureContext(),
-    available: false,
-    message: getLocationUnavailableMessage()
-  });
-  exitEditMode();
-  ui.setTrackingLocked(true);
+  map.setCurrentLocation(null);
+  map.resetView({ animate: false });
+  shell.setLocked(true);
 }
 
-async function lockTracking() {
-  clearWorkspaceAccess();
+async function lockWorkspace() {
+  clearWorkspace();
   try {
     await apiClient.lock();
     accessChannel?.postMessage("locked");
-    ui.setStatus("Workspace locked. The session has been revoked.");
-  } catch (error) {
-    ui.setStatus("Data hidden, but the server could not revoke this session. Reconnect and use Lock again.", "error");
-    ui.setTrackingConnection({ connected: false, message: "Lock needs retry" });
-    document.getElementById("workspace-session").hidden = false;
-    ui.elements.trackingLock.hidden = false;
-  }
-}
-
-function scheduleDeviceRefresh(delay = null) {
-  window.clearTimeout(deviceRefreshTimer);
-  if (!trackingUnlocked) {
-    return;
-  }
-  const refreshDelay =
-    delay ??
-    getDeviceRefreshDelay({
-      hidden: document.hidden,
-      hasActiveRequest: currentDevices.some((device) => device.active_request)
-    });
-  const generation = accessGeneration;
-  deviceRefreshTimer = window.setTimeout(async () => {
-    try {
-      const previousDeviceCount = currentDevices.length;
-      const hadActiveRequest = currentDevices.some((device) => device.active_request);
-      await devicesStore.load();
-      if (generation !== accessGeneration) return;
-      ui.setTrackingConnection({ connected: true, message: "Workspace unlocked" });
-      const refreshStatus = getDeviceRefreshStatus({
-        hadActiveRequest,
-        hasActiveRequest: currentDevices.some((device) => device.active_request),
-        previousDeviceCount,
-        deviceCount: currentDevices.length
-      });
-      if (refreshStatus) {
-        ui.setTrackingStatus(refreshStatus);
-      }
-      scheduleDeviceRefresh();
-    } catch (error) {
-      if (generation !== accessGeneration) return;
-      const authenticationFailed = error.status === 401;
-      if (authenticationFailed) {
-        lockTracking();
-        ui.setStatus("The device-tracking control key is no longer valid.", "error");
-        return;
-      }
-      ui.setTrackingConnection({ connected: false, message: "Server connection interrupted" });
-      ui.setTrackingStatus("Retrying the device connection automatically…", "error");
-      scheduleDeviceRefresh(
-        getDeviceRefreshDelay({
-          hidden: document.hidden,
-          hasActiveRequest: currentDevices.some((device) => device.active_request),
-          retrying: true
-        })
-      );
-    }
-  }, refreshDelay);
-}
-
-function handleTrackingVisibilityChange() {
-  if (!document.hidden && solarLive) updateSolarCycle(new Date());
-  if (trackingUnlocked) {
-    scheduleDeviceRefresh(document.hidden ? null : 0);
-  }
-}
-
-async function createDevicePairingCode(deviceName) {
-  if (!deviceName) {
-    ui.setTrackingStatus("Enter a name for the phone before creating a code.", "error");
-    return;
-  }
-  try {
-    const pairing = await apiClient.createPairingCode(deviceName);
-    ui.showPairingCode(pairing);
-    ui.setTrackingStatus("Pairing code created. It can be used once and expires after ten minutes.", "success");
-  } catch (error) {
-    ui.setTrackingStatus(error.message || "The pairing code could not be created.", "error");
-  }
-}
-
-async function copyDevicePairingCode(pairingCode) {
-  try {
-    if (!globalThis.navigator?.clipboard?.writeText) {
-      throw new Error("Clipboard access is unavailable in this browser.");
-    }
-    await globalThis.navigator.clipboard.writeText(pairingCode);
-    ui.setTrackingStatus("Pairing code copied. Open Earth Tracker on the phone and paste it there.", "success");
-  } catch (error) {
-    ui.setTrackingStatus(error.message || "Select the pairing code and copy it manually.", "error");
-  }
-}
-
-async function requestTrackedDeviceLocation(deviceId) {
-  const device = currentDevices.find((item) => item.id === deviceId);
-  if (!device) {
-    ui.setTrackingStatus("That device is no longer registered.", "error");
-    return;
-  }
-  try {
-    await devicesStore.requestLocation(deviceId);
-    ui.setTrackingStatus(`Location requested from ${device.name}. Waiting for a fresh GPS fix…`, "success");
-    scheduleDeviceRefresh();
-  } catch (error) {
-    ui.setTrackingStatus(error.message || `Could not request ${device.name}'s location.`, "error");
-  }
-}
-
-function showTrackedDevice(deviceId) {
-  const device = currentDevices.find((item) => item.id === deviceId);
-  if (!device?.latest_location || !mapController.focusTrackedDevice(device)) {
-    ui.setTrackingStatus("This device has not sent a location yet.", "error");
-    return;
-  }
-  ui.setSelectionChip(
-    `${device.name} · ${formatCoordinates(device.latest_location.latitude, device.latest_location.longitude)}`
-  );
-  ui.setTrackingStatus(`Showing the latest location received from ${device.name}.`, "success");
-}
-
-async function removeTrackedDevice(deviceId) {
-  const device = currentDevices.find((item) => item.id === deviceId);
-  if (!device || !globalThis.confirm(`Unpair ${device.name} and delete its stored location history?`)) {
-    return;
-  }
-  try {
-    await devicesStore.remove(deviceId);
-    ui.setTrackingStatus(`${device.name} was unpaired and its device credential was revoked.`, "success");
-  } catch (error) {
-    ui.setTrackingStatus(error.message || `${device.name} could not be unpaired.`, "error");
-  }
-}
-
-function updateSolarCycle(date) {
-  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
-    ui.setStatus("Choose a valid UTC date and time for the solar simulation.", "error");
-    return;
-  }
-
-  const position = mapController.setSolarDate(date, { live: solarLive });
-  ui.setSolarState({ date: position.date, position, live: solarLive });
-}
-
-function setSolarLive(enabled) {
-  solarLive = enabled;
-  window.clearTimeout(solarTimer);
-
-  if (!enabled) {
-    updateSolarCycle(ui.getSolarSimulationDate() ?? new Date());
-    return;
-  }
-
-  updateSolarCycle(new Date());
-  scheduleSolarUpdate();
-}
-
-function scheduleSolarUpdate() {
-  const millisecondsUntilNextMinute = 60_000 - (Date.now() % 60_000) + 50;
-  solarTimer = window.setTimeout(() => {
-    if (!solarLive) {
-      return;
-    }
-    if (!document.hidden) updateSolarCycle(new Date());
-    scheduleSolarUpdate();
-  }, millisecondsUntilNextMinute);
-}
-
-function validatePayload(payload) {
-  if (!payload.label || Number.isNaN(payload.latitude) || Number.isNaN(payload.longitude)) {
-    ui.setStatus("Label, latitude, and longitude are required.", "error");
-    return false;
-  }
-
-  if (payload.latitude < -90 || payload.latitude > 90 || payload.longitude < -180 || payload.longitude > 180) {
-    ui.setStatus("Latitude must be between -90 and 90, and longitude between -180 and 180.", "error");
-    return false;
-  }
-
-  return true;
-}
-
-async function createPoint(payload, successMessage) {
-  if (!trackingUnlocked) { ui.setStatus("Unlock the workspace to save a location."); return; }
-  if (!validatePayload(payload)) {
-    return;
-  }
-
-  try {
-    const point = await pointsStore.add(payload);
-    if (!point || !trackingUnlocked) return;
-    exitEditMode();
-    ui.prefillCoordinates({ latitude: point.latitude, longitude: point.longitude });
-    ui.setStatus(successMessage, "success");
-  } catch (error) {
-    ui.setStatus(error.message || "The point could not be saved.", "error");
-  }
-}
-
-async function updatePoint(pointId, payload) {
-  if (!validatePayload(payload)) {
-    return;
-  }
-
-  try {
-    const point = await pointsStore.update(pointId, payload);
-    if (!point || !trackingUnlocked) return;
-    enterEditMode(point, false);
-    ui.setStatus(`Updated ${point.label} at ${formatCoordinates(point.latitude, point.longitude)}.`, "success");
-  } catch (error) {
-    ui.setStatus(error.message || "The point could not be updated.", "error");
-  }
-}
-
-async function movePoint(pointId, latitude, longitude) {
-  const point = currentPoints.find((item) => item.id === pointId);
-  if (!point) {
-    ui.setStatus("The dragged point no longer exists.", "error");
-    return;
-  }
-
-  try {
-    const updated = await pointsStore.update(pointId, {
-      label: point.label,
-      color: point.color,
-      latitude,
-      longitude
-    });
-
-    if (!updated || !trackingUnlocked) return;
-    if (editingPointId === updated.id) {
-      enterEditMode(updated, false);
-    } else {
-      ui.prefillCoordinates({ latitude: updated.latitude, longitude: updated.longitude });
-    }
-
-    ui.setStatus(`Moved ${updated.label} to ${formatCoordinates(updated.latitude, updated.longitude)}.`, "success");
-  } catch (error) {
-    ui.setStatus(error.message || "The point could not be moved.", "error");
-  }
-}
-
-function buildQuickAddPayload(latitude, longitude) {
-  const draft = ui.getFormPayload();
-
-  return {
-    label: draft.label || `Point ${currentPoints.length + 1}`,
-    latitude,
-    longitude,
-    color: draft.color
-  };
-}
-
-function enterEditMode(point, focusMap) {
-  editingPointId = point.id;
-  ui.enterEditMode(point);
-  ui.renderPoints(currentPoints, editingPointId);
-  if (focusMap) {
-    mapController.focusPoint(point);
-  }
-  ui.elements.label.focus();
-  ui.setStatus(`Editing ${point.label}. Drag the point or update the form, then save your changes.`);
-}
-
-function exitEditMode() {
-  editingPointId = null;
-  ui.exitEditMode(appConfig?.default_point_color ?? "#ff8d57");
-  ui.renderPoints(currentPoints, editingPointId);
-}
-
-async function removePoint(pointId, successMessage) {
-  try {
-    const removed = await pointsStore.remove(pointId);
-    if (!removed || !trackingUnlocked) return;
-    if (editingPointId === pointId) {
-      exitEditMode();
-    }
-    ui.setStatus(`${successMessage} ${removed.label}.`, "success");
-  } catch (error) {
-    ui.setStatus(error.message || "The point could not be removed.", "error");
-  }
-}
-
-function bindLocationUpdates() {
-  locationService.addEventListener("locationchange", (event) => {
-    currentLocation = event.detail;
-    mapController.setCurrentLocation(currentLocation);
-    ui.setCurrentLocationButtonState({ available: true });
-  });
-
-  locationService.addEventListener("locationerror", (event) => {
-    if (!currentLocation) {
-      ui.setCurrentLocationButtonState({
-        disabled: !locationService.isSupported() || !locationService.isSecureContext(),
-        available: false,
-        failed: true,
-        message: event.detail.message
-      });
-    }
-    console.warn(event.detail);
-  });
-}
-
-async function startLocationTracking({ reportErrors, showBusy }) {
-  const generation = accessGeneration;
-  try {
-    ui.setCurrentLocationButtonState({
-      disabled: !locationService.isSupported() || !locationService.isSecureContext(),
-      busy: showBusy,
-      available: Boolean(currentLocation),
-      message: getLocationUnavailableMessage()
-    });
-
-    const location = await locationService.ensureTracking();
-    if (generation !== accessGeneration) return null;
-    currentLocation = location;
-    mapController.setCurrentLocation(location);
-    ui.setCurrentLocationButtonState({ available: true });
-    return location;
-  } catch (error) {
-    if (generation !== accessGeneration) return null;
-    ui.setCurrentLocationButtonState({
-      disabled: !locationService.isSupported() || !locationService.isSecureContext(),
-      available: false,
-      failed: true,
-      message: error.message || getLocationUnavailableMessage()
-    });
-    if (reportErrors) {
-      ui.setStatus(error.message || "Current location is unavailable.", "error");
-    }
-    throw error;
-  }
-}
-
-async function centerOnCurrentLocation() {
-  try {
-    const location = await startLocationTracking({ reportErrors: true, showBusy: true });
-    if (!location) return;
-    const centered = mapController.centerOnCurrentLocation();
-    if (!centered) {
-      ui.setStatus("Current location is not available yet.", "error");
-      return;
-    }
-
-    ui.setSelectionChip(`Current location · ${formatCoordinates(location.latitude, location.longitude)}`);
-    ui.setStatus(`Centered on current location at ${formatCoordinates(location.latitude, location.longitude)}.`, "success");
+    toast("Workspace locked.");
   } catch {
-    // Errors are surfaced through status updates in startLocationTracking.
+    toast("Your data is hidden, but the server could not end the session.", {
+      tone: "error",
+      action: { label: "Try again", run: lockWorkspace }
+    });
   }
 }
 
-async function clearAllPoints() {
-  if (currentPoints.length === 0) {
-    ui.setStatus("There are no saved points to remove.", "error");
+// ---------------------------------------------------------------------------------------------------------
+// Selecting and describing places
+
+function findPoint(id) {
+  return points.find((point) => point.id === id) ?? null;
+}
+
+function findDevice(id) {
+  return devices.find((device) => device.id === id) ?? null;
+}
+
+/** On phones the sheet covers the globe, so it steps aside when something is shown there. */
+function closeSheet() {
+  if (shell.isSheet) shell.close();
+}
+
+function select(next) {
+  selection = next;
+  placesPanel.setActive(next?.kind === "point" ? next.id : null);
+  const place = next && resolvePlace(next);
+  if (!place) {
+    selection = null;
+    map.closeCard();
+    if (!editing) map.setDraft(null);
+    syncRotationHold();
     return;
   }
-
-  const confirmed = globalThis.confirm(`Remove all ${currentPoints.length} saved points?`);
-  if (!confirmed) {
-    return;
+  if (!editing) {
+    map.setDraft(place.kind === "draft" ? { ...place, color: config.default_point_color } : null);
   }
+  map.showCard(place, createPlaceCard(place, { onClose: () => select(null) }));
+  syncRotationHold();
+}
 
+function resolvePlace({ kind, id, latitude, longitude }) {
+  const describe = (place) => {
+    const daylight = describeDaylight(map.getSolarElevationAt(place));
+    const position = { icon: null, text: formatLatLng(place.latitude, place.longitude) };
+    return { ...place, lines: [position, ...(place.lines ?? []), daylight] };
+  };
+  if (kind === "draft") return describe({ kind, title: "Selected spot", latitude, longitude });
+  if (kind === "point") {
+    const point = findPoint(id);
+    return point && describe({ kind, id, title: point.label, color: point.color, latitude: point.latitude, longitude: point.longitude });
+  }
+  const isDevice = kind === "device";
+  const device = isDevice ? findDevice(id) : null;
+  const fix = isDevice ? device?.latest_location : currentLocation;
+  return fix && describe({
+    kind,
+    id,
+    title: device?.name ?? "You are here",
+    latitude: fix.latitude,
+    longitude: fix.longitude,
+    lines: [{ text: `Within ${formatDistance(fix.accuracy)}, ${formatRelativeTime(fix.captured_at ?? fix.timestamp)}` }]
+  });
+}
+
+function syncRotationHold() {
+  map.setRotationHeld(Boolean(selection || editing));
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Places
+
+function startEditor({ latitude, longitude }) {
+  select(null);
+  editing = { id: null };
+  shell.open("places");
+  shell.showView("places", "editor");
+  placesPanel.openEditor({ latitude, longitude, color: config?.default_point_color }, { focus: !shell.isSheet });
+  showDraft(placesPanel.getDraft());
+  syncRotationHold();
+}
+
+function editPoint(id) {
+  const point = findPoint(id);
+  if (!point) return;
+  select(null);
+  editing = { id };
+  shell.open("places");
+  shell.showView("places", "editor");
+  // On phones, focusing would raise the keyboard over the globe.
+  placesPanel.openEditor(point, { focus: !shell.isSheet });
+  showDraft(point);
+  map.focusPoint(point);
+  syncRotationHold();
+}
+
+function stopEditor() {
+  if (!editing) return;
+  editing = null;
+  map.setDraft(null);
+  shell.showView("places", "list");
+  syncRotationHold();
+}
+
+function showDraft({ latitude, longitude, color }) {
+  const placed = Number.isFinite(latitude) && Math.abs(latitude) <= 90 && Number.isFinite(longitude) && Math.abs(longitude) <= 180;
+  map.setDraft(placed ? { latitude, longitude, color, replacesId: editing?.id ?? null } : null);
+}
+
+async function savePlace(draft) {
+  const { id } = editing;
+  const saved = id ? await pointsStore.update(id, draft) : await pointsStore.add(draft);
+  if (!saved || !unlocked) return;
+  stopEditor();
+  closeSheet();
+  select({ kind: "point", id: saved.id });
+  toast(id ? "Changes saved." : `${saved.label} saved.`, { tone: "success" });
+}
+
+async function quickAdd({ latitude, longitude }) {
+  try {
+    const point = await pointsStore.add({
+      label: `Place ${points.length + 1}`,
+      latitude,
+      longitude,
+      color: config.default_point_color
+    });
+    if (!point || !unlocked) return;
+    toast(`${point.label} saved.`, { tone: "success", action: { label: "Rename", run: () => editPoint(point.id) } });
+  } catch (error) {
+    toast(error.message || "This place could not be saved.", { tone: "error" });
+  }
+}
+
+const toPayload = ({ label, latitude, longitude, color }) => ({ label, latitude, longitude, color });
+
+async function movePoint({ id, latitude, longitude }) {
+  const before = findPoint(id);
+  if (!before) return;
+  const moveTo = async (payload) => {
+    try {
+      return await pointsStore.update(id, payload);
+    } catch (error) {
+      // Put the marker back where the server still has it.
+      map.setPoints(points);
+      toast(error.message || "This place could not be moved.", { tone: "error" });
+      return null;
+    }
+  };
+  const moved = await moveTo(toPayload({ ...before, latitude, longitude }));
+  if (!moved || !unlocked) return;
+  toast(`${moved.label} moved.`, { tone: "success", action: { label: "Undo", run: () => moveTo(toPayload(before)) } });
+}
+
+async function removePoint(id) {
+  try {
+    const removed = await pointsStore.remove(id);
+    if (!removed || !unlocked) return;
+    if (editing?.id === id) stopEditor();
+    toast(`${removed.label} removed.`, {
+      action: { label: "Undo", run: () => restorePoints([removed]) }
+    });
+  } catch (error) {
+    toast(error.message || "This place could not be removed.", { tone: "error" });
+  }
+}
+
+async function removeAllPoints() {
+  const confirmed = await confirmAction({
+    title: `Remove all ${points.length} places?`,
+    text: "They will disappear from the globe and from the server.",
+    accept: "Remove all"
+  });
+  if (!confirmed) return;
+  const before = points;
   try {
     const result = await pointsStore.clear();
-    if (!result || !trackingUnlocked) return;
-    if (editingPointId) {
-      exitEditMode();
-    }
-    ui.setStatus(`Removed ${result.removed_count} saved point${result.removed_count === 1 ? "" : "s"}.`, "success");
+    if (!result || !unlocked) return;
+    toast(`${result.removed_count} places removed.`, { action: { label: "Undo", run: () => restorePoints(before) } });
   } catch (error) {
-    ui.setStatus(error.message || "The saved points could not be removed.", "error");
+    toast(error.message || "The places could not be removed.", { tone: "error" });
   }
 }
 
-function getLocationUnavailableMessage() {
-  if (!locationService.isSupported()) {
-    return "This browser does not expose geolocation.";
+async function restorePoints(removed) {
+  if (!unlocked) return;
+  try {
+    for (const point of removed) await pointsStore.add(toPayload(point));
+  } catch (error) {
+    toast(error.message || "Not everything could be restored.", { tone: "error" });
   }
-
-  if (!locationService.isSecureContext()) {
-    return "Current location requires HTTPS or localhost in the browser.";
-  }
-
-  return "";
 }
 
-globalThis.addEventListener("beforeunload", () => {
-  window.clearTimeout(solarTimer);
-  window.clearTimeout(deviceRefreshTimer);
-  document.removeEventListener("visibilitychange", handleTrackingVisibilityChange);
+// ---------------------------------------------------------------------------------------------------------
+// The user's own location
+
+function bindLocationUpdates() {
+  const button = byId("locate-me");
+  const problem = !locationService.isSupported()
+    ? "This browser cannot share a location"
+    : !locationService.isSecureContext() ? "Location needs HTTPS or localhost" : null;
+  if (problem) {
+    button.disabled = true;
+    button.dataset.tip = problem;
+  }
+  locationService.addEventListener("locationchange", ({ detail }) => {
+    currentLocation = detail;
+    map.setCurrentLocation(detail);
+  });
+}
+
+async function showMyLocation() {
+  const generation = accessGeneration;
+  try {
+    const location = await locationService.ensureTracking();
+    if (generation !== accessGeneration) return;
+    currentLocation = location;
+    map.setCurrentLocation(location);
+    closeSheet();
+    map.focusLocation(location);
+    select({ kind: "me" });
+  } catch (error) {
+    if (generation === accessGeneration) toast(error.message, { tone: "error" });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Devices
+
+function scheduleDeviceRefresh(delay = null) {
+  clearTimeout(deviceRefreshTimer);
+  if (!unlocked) return;
+  const hasActiveRequest = () => devices.some((device) => device.active_request);
+  const generation = accessGeneration;
+  deviceRefreshTimer = setTimeout(async () => {
+    const waiting = devices.filter((device) => device.active_request);
+    try {
+      await devicesStore.load();
+      if (generation !== accessGeneration) return;
+      devicesPanel.setConnected(true);
+      waiting.forEach((before) => announceResult(before));
+      scheduleDeviceRefresh();
+    } catch (error) {
+      // An expired session is handled by the client's "unauthorized" event.
+      if (generation !== accessGeneration || error.status === 401) return;
+      devicesPanel.setConnected(false);
+      scheduleDeviceRefresh(
+        getDeviceRefreshDelay({ hidden: document.hidden, hasActiveRequest: hasActiveRequest(), retrying: true })
+      );
+    }
+  }, delay ?? getDeviceRefreshDelay({ hidden: document.hidden, hasActiveRequest: hasActiveRequest() }));
+}
+
+function announceResult(before) {
+  const device = findDevice(before.id);
+  if (!device || device.active_request) return;
+  if (device.latest_request?.status === "succeeded") {
+    toast(`${device.name} found.`, { tone: "success", action: { label: "Show", run: () => showDevice(device.id) } });
+  } else {
+    toast(device.latest_request?.error || `${device.name} could not be located.`, { tone: "error" });
+  }
+}
+
+async function requestDeviceLocation(id) {
+  const device = findDevice(id);
+  if (!device) return;
+  try {
+    await devicesStore.requestLocation(id);
+    toast(`Asking ${device.name} for its location.`);
+    scheduleDeviceRefresh();
+  } catch (error) {
+    toast(error.message || `${device.name} could not be asked for its location.`, { tone: "error" });
+  }
+}
+
+function showDevice(id) {
+  const location = findDevice(id)?.latest_location;
+  if (!location) return;
+  closeSheet();
+  map.focusLocation(location);
+  select({ kind: "device", id });
+}
+
+async function removeDevice(id) {
+  const device = findDevice(id);
+  if (!device) return;
+  const confirmed = await confirmAction({
+    title: `Unpair ${device.name}?`,
+    text: "Its location history will be deleted. To use it again, you will have to pair it again.",
+    accept: "Unpair"
+  });
+  if (!confirmed) return;
+  try {
+    await devicesStore.remove(id);
+    toast(`${device.name} unpaired.`);
+  } catch (error) {
+    toast(error.message || `${device.name} could not be unpaired.`, { tone: "error" });
+  }
+}
+
+function closePairing() {
+  devicesPanel.resetPairing();
+  shell.showView("devices", "list");
+}
+
+async function createPairingCode(name) {
+  try {
+    devicesPanel.showPairingCode(await apiClient.createPairingCode(name));
+  } catch (error) {
+    toast(error.message || "The pairing code could not be created.", { tone: "error" });
+  }
+}
+
+async function copyPairingCode(code) {
+  try {
+    await navigator.clipboard.writeText(code);
+    toast("Pairing code copied.", { tone: "success" });
+  } catch {
+    toast("Copying is blocked here. Select the code and copy it by hand.", { tone: "error" });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The Sun
+
+function setSun(date, { live }) {
+  sun.date = date;
+  sun.live = live;
+  sun.position = map.setSolarDate(date, { live });
+  refreshSunPanel();
+}
+
+function refreshSunPanel() {
+  daylightPanel.update(sun);
+  const centre = map.getViewCentre();
+  if (shell.activeTool === "daylight" && centre) daylightPanel.paintTrack(centre);
+}
+
+function stopSunAnimation() {
+  cancelAnimationFrame(sun.frame);
+  sun.playing = false;
+}
+
+function glideSunTo(date, { live }) {
+  stopSunAnimation();
+  const from = sun.date;
+  if (map.reducedMotion) {
+    setSun(date, { live });
+    return;
+  }
+  let start = null;
+  const step = (time) => {
+    start ??= time;
+    const progress = Math.min(1, (time - start) / TIME_JUMP_MS);
+    if (progress < 1) {
+      setSun(interpolateDate(from, date, easeInOutCubic(progress)), { live: false });
+      sun.frame = requestAnimationFrame(step);
+    } else {
+      setSun(live ? new Date() : date, { live });
+    }
+  };
+  sun.frame = requestAnimationFrame(step);
+}
+
+function togglePlayback() {
+  if (sun.playing) {
+    stopSunAnimation();
+    refreshSunPanel();
+    return;
+  }
+  stopSunAnimation();
+  sun.playing = true;
+  let previous = null;
+  const step = (time) => {
+    const elapsed = previous === null ? 0 : Math.min(100, time - previous);
+    previous = time;
+    setSun(new Date(sun.date.getTime() + (elapsed / 1000) * (86_400_000 / DAY_PLAYBACK_SECONDS)), { live: false });
+    sun.frame = requestAnimationFrame(step);
+  };
+  sun.frame = requestAnimationFrame(step);
+}
+
+globalThis.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
   locationService.stopTracking();
-  mapController.destroy();
+  map.destroy();
 });

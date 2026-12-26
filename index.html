@@ -2,300 +2,249 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Earth Marker Studio</title>
-    <meta
-      name="description"
-      content="Professional globe-based point editor powered by FastAPI, MapLibre, and OpenStreetMap-derived vector tiles."
-    />
-    <meta name="theme-color" content="#050b13" />
+    <meta name="description" content="A private globe for your places and devices, lit by the real position of the Sun." />
+    <meta name="theme-color" content="#04060a" />
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400..700&display=swap" />
     <link
       rel="stylesheet"
       href="https://unpkg.com/maplibre-gl@5.19.0/dist/maplibre-gl.css"
       integrity="sha384-MGCxhspF/+ufueUgol3FDkiAYQbpSNRhBT0VWHJt64U8qIy9qlnXWx8LAbj6niPH"
       crossorigin="anonymous"
     />
-    <link rel="stylesheet" href="/assets/styles/app.css?v=0.5.0" />
+    <link rel="stylesheet" href="/assets/styles/app.css?v=0.6.0" />
     <script
       defer
       src="https://unpkg.com/maplibre-gl@5.19.0/dist/maplibre-gl.js"
       integrity="sha384-pEfbADcwebVj4NNOvWFLUkm+FiGTICE5bChpV647czG7OpSqcHNgxM8QawfAkbRO"
       crossorigin="anonymous"
     ></script>
+    <script type="module" src="/assets/js/main.js?v=0.6.0"></script>
   </head>
-  <body>
-    <a class="skip-link" href="#point-form">Skip to point editor</a>
-    <div class="noise" aria-hidden="true"></div>
-    <main class="app-shell">
-      <aside class="sidebar">
-        <section class="sidebar__hero">
-          <div class="brand-row">
-            <div class="brand-mark" aria-hidden="true">◎</div>
-            <div>
-              <p class="eyebrow">Spatial workspace</p>
-              <h1>Earth Marker Studio</h1>
-            </div>
-          </div>
-          <p class="intro">
-            Place, organize, and revisit locations on a living 3D globe.
-          </p>
-          <nav class="workspace-nav" aria-label="Workspace sections">
-            <a href="#editor-panel">Add point</a>
-            <a href="#saved-panel">Saved points</a>
-            <a href="#devices-panel">Devices</a>
-            <a href="#solar-panel">Day &amp; night</a>
-          </nav>
-        </section>
+  <body data-stage="loading">
+    <a class="skip-link" href="#panel">Skip to workspace tools</a>
 
-        <p id="status" class="status workspace-status" role="status" aria-live="polite">Loading your globe…</p>
+    <main class="stage">
+      <div id="map" class="map" role="region" aria-label="Interactive globe"></div>
 
-        <section class="panel access-panel" id="access-panel">
-          <div class="section-heading">
-            <p class="section-heading__eyebrow">Private workspace</p>
-            <h2>Workspace access</h2>
-            <p id="access-help">Unlock saved points and Android devices with your server’s control key.</p>
-          </div>
-          <form id="tracking-unlock-form" class="tracking-unlock-form">
-            <label>
-              Control key
-              <input id="tracking-token" type="password" required maxlength="512" aria-describedby="access-help" autocomplete="current-password" placeholder="Paste the private control key" />
-            </label>
-            <button id="tracking-unlock" type="submit" class="button-device">Unlock workspace</button>
-          </form>
+      <div id="loader" class="loader" role="status">
+        <svg viewBox="0 0 120 120" aria-hidden="true">
+          <circle class="loader__track" cx="60" cy="60" r="58" />
+          <circle class="loader__arc" cx="60" cy="60" r="58" pathLength="100" />
+        </svg>
+        <p id="loader-text">Loading the globe</p>
+      </div>
 
-          <div class="tracking-toolbar" id="workspace-session" hidden>
-
-              <span class="connection-badge" id="tracking-connection-badge" data-state="connected">Control access unlocked</span>
-              <button id="tracking-lock" type="button" class="button-quiet">Lock workspace</button>
-
-
-          </div>
-          <p class="access-note">The key stays out of browser storage. Sessions expire after eight hours.</p>
-        </section>
-
-        <section class="panel metrics-panel" aria-label="Overview">
-          <div class="metric-pill">
-            <span class="metric-pill__label">Projection</span>
-            <strong>Globe</strong>
-          </div>
-          <div class="metric-pill">
-            <span class="metric-pill__label">Surface</span>
-            <strong>Open map</strong>
-          </div>
-          <div class="metric-pill">
-            <span class="metric-pill__label">Points</span>
-            <strong id="points-count">0</strong>
-          </div>
-          <div class="metric-pill">
-            <span class="metric-pill__label">Devices</span>
-            <strong id="devices-count">—</strong>
-          </div>
-        </section>
-
-        <section class="panel" id="editor-panel">
-          <div class="section-heading">
-            <div>
-              <p class="section-heading__eyebrow">Editor</p>
-              <h2 id="editor-title">Add Point</h2>
-            </div>
-            <p id="editor-copy">Choose a spot on the globe or enter coordinates, then save it here.</p>
-          </div>
-
-          <details class="interaction-help">
-            <summary>Map shortcuts</summary>
-            <p>Shift-click to save instantly. Click a point to edit it, drag to move it, or Alt-click to remove it.</p>
-          </details>
-          <div id="editor-mode" class="editor-mode">Create mode</div>
-
-          <form id="point-form" class="point-form" tabindex="-1">
-            <label>
-              Label
-              <input id="label" name="label" type="text" maxlength="48" placeholder="Operations hub" autocomplete="off" required />
-            </label>
-            <div class="field-row">
-              <label>
-                Latitude
-                <input id="latitude" name="latitude" type="number" min="-90" max="90" step="0.0001" inputmode="decimal" required />
-              </label>
-              <label>
-                Longitude
-                <input id="longitude" name="longitude" type="number" min="-180" max="180" step="0.0001" inputmode="decimal" required />
-              </label>
-            </div>
-            <label class="color-field">
-              <span>Accent color</span>
-              <span class="color-control">
-                <input id="color" name="color" type="color" value="#ff8d57" />
-                <output id="color-value" for="color">#FF8D57</output>
-              </span>
-            </label>
-            <div class="form-actions">
-              <button id="submit-point" type="submit">Save point</button>
-              <button id="clear-form" type="button" class="button-muted">Clear</button>
-            </div>
-          </form>
-        </section>
-
-        <section class="panel panel--stretch" id="saved-panel">
-          <div class="section-heading">
-            <div>
-              <p class="section-heading__eyebrow">Collection</p>
-              <h2>Saved Points</h2>
-            </div>
-            <p>Search by label, edit a point, or manage your collection.</p>
-          </div>
-
-          <label class="point-search">Find a saved point
-            <input id="point-search" type="search" placeholder="Search by label…" autocomplete="off" />
-          </label>
-          <p id="search-summary" class="access-note" aria-live="polite"></p>
-          <button id="clear-all-points" type="button" class="button-danger">Remove all saved points</button>
-          <ul id="points-list" class="points-list"></ul>
-        </section>
-        <section class="panel solar-panel" id="solar-panel">
-          <div class="section-heading">
-            <div>
-              <p class="section-heading__eyebrow">Astronomical light</p>
-              <h2>Day &amp; Night</h2>
-            </div>
-            <p>Follow the real Sun, or explore how daylight moves across the globe at another UTC time.</p>
-          </div>
-
-          <div class="solar-summary" aria-live="polite">
-            <div class="solar-disc" aria-hidden="true"></div>
-            <div>
-              <span id="solar-mode-label" class="solar-mode">Live solar time</span>
-              <time id="solar-clock">Calculating…</time>
-              <span id="solar-position" class="solar-position">Locating the Sun…</span>
-            </div>
-          </div>
-
-          <label class="toggle">
-            <span>
-              <strong>Live time</strong>
-              <small>Update the terminator and twilight gradient from the current clock.</small>
-            </span>
-            <input id="solar-live-toggle" type="checkbox" checked disabled />
-          </label>
-
-          <div id="solar-simulation-controls" class="simulation-controls" data-disabled="true">
-            <div class="simulation-grid">
-              <label>
-                UTC date
-                <input id="solar-date" type="date" disabled />
-              </label>
-              <label>
-                UTC time
-                <output id="solar-time-output" for="solar-time-slider">00:00 UTC</output>
-              </label>
-            </div>
-            <input
-              id="solar-time-slider"
-              class="time-slider"
-              type="range"
-              min="0"
-              max="1439"
-              step="1"
-              value="720"
-              aria-label="Simulated UTC time"
-              disabled
-            />
-            <button id="solar-now" type="button" class="button-muted" disabled>Return to live time</button>
-          </div>
-        </section>
-
-        <section class="panel tracking-panel" id="devices-panel">
-          <div class="section-heading">
-            <div>
-              <p class="section-heading__eyebrow">Private companion</p>
-              <h2>Android Devices</h2>
-            </div>
-            <p>Pair your own phone and request a fresh location on demand. Offline requests stay queued for ten minutes.</p>
-          </div>
-
-          <p id="devices-locked-note" class="access-note">Unlock your workspace above to manage devices.</p>
-          <div id="tracking-controls" class="tracking-controls" hidden>
-            <form id="pair-device-form" class="pair-device-form">
-              <label>
-                Device name
-                <input id="pair-device-name" type="text" maxlength="64" placeholder="My Android phone" required />
-              </label>
-              <button id="create-pairing-code" type="submit" class="button-device">Create pairing code</button>
-            </form>
-
-            <div id="pairing-code-card" class="pairing-code-card" hidden>
-              <span>Enter this code in the Android app</span>
-              <strong id="pairing-code" aria-live="polite">—</strong>
-              <small id="pairing-code-expiry"></small>
-              <button id="copy-pairing-code" type="button" class="button-quiet">Copy pairing code</button>
-            </div>
-
-            <div class="tracking-download">
-              <div>
-                <strong>Android companion</strong>
-                <small id="apk-availability">Checking APK…</small>
-              </div>
-              <a id="apk-download" class="button-link button-device" href="/downloads/earth-tracker.apk" download hidden>Download APK</a>
-            </div>
-
-            <p id="tracking-status" class="tracking-status" role="status" aria-live="polite">Loading devices…</p>
-            <ul id="devices-list" class="devices-list"></ul>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="section-heading">
-            <div>
-              <p class="section-heading__eyebrow">Interaction</p>
-              <h2>Camera Controls</h2>
-            </div>
-            <p>Rotate, zoom, and frame the current working set without leaving the globe.</p>
-          </div>
-
-          <label class="toggle">
-            <span>
-              <strong>Auto-rotate</strong>
-              <small>Pause the idle globe spin when you need a static view.</small>
-            </span>
-            <input id="rotate-toggle" type="checkbox" checked />
-          </label>
-
-          <div class="button-grid">
-            <button id="center-current-location" type="button" class="button-muted button-grid__wide">Find my location</button>
-            <button id="zoom-in" type="button">Zoom in</button>
-            <button id="zoom-out" type="button">Zoom out</button>
-            <button id="frame-points" type="button">Frame points</button>
-            <button id="reset-view" type="button" class="button-grid__wide">Reset view</button>
-          </div>
-        </section>
-
-      </aside>
-
-      <section class="map-shell">
-        <div class="map-shell__header">
-          <div>
-            <p class="map-shell__eyebrow">Working View</p>
-            <h2 id="map-title">Globe loading</h2>
-          </div>
-          <div class="selection-chip" id="selection-chip">No coordinate selected</div>
-        </div>
-        <div class="map-shell__hint"><span aria-hidden="true">⌁</span> Click the globe to select coordinates. Shift-click saves instantly.</div>
-        <div id="map-error" class="map-error" role="alert" hidden>
-          The map could not load. Check your connection and reload to try again.
-          Your saved points are still available from the editor.
-          <button type="button" id="retry-map" class="button-muted">Reload map</button>
-        </div>
-        <div id="map" class="map-canvas" aria-label="Interactive world map"></div>
-      </section>
+      <div id="map-error" class="map-error" role="alert" hidden>
+        <h2>The globe could not start</h2>
+        <p id="map-error-text"></p>
+        <p>Your places and devices still work from the panel.</p>
+        <button type="button" id="retry-map" class="button">Reload</button>
+      </div>
     </main>
 
-    <script type="module" src="/assets/js/main.js?v=0.5.0"></script>
+    <!--
+      Every <section class="tool"> becomes a button in the rail. To add one, such as routing, add a section
+      here and a module that fills it; the shell takes care of navigation, motion, and the mobile sheet.
+    -->
+    <nav id="rail" class="rail" aria-label="Tools">
+      <img class="rail__brand" src="/assets/favicon.svg" alt="Earth Marker Studio" width="32" height="32" />
+      <div id="rail-tools" class="rail__tools"></div>
+      <div class="rail__foot">
+        <button type="button" id="open-help" class="rail__button" data-icon="help"><span>Help</span></button>
+        <button type="button" id="lock-workspace" class="rail__button" data-icon="lock" hidden><span>Lock</span></button>
+      </div>
+    </nav>
+
+    <aside id="panel" class="panel" tabindex="-1" aria-label="Workspace">
+      <div class="panel__grip" id="panel-grip" aria-hidden="true"></div>
+
+      <section class="tool" data-tool="places" data-label="Places" data-icon="pin" data-private>
+        <header class="tool__header">
+          <h2>Places <span id="points-count" class="count"></span></h2>
+          <button type="button" id="frame-points" class="icon-button" data-icon="frame" aria-label="Show all places on the globe" data-tip="Show all"></button>
+        </header>
+        <div class="tool__body" data-view="list" id="places-list-view">
+          <div class="toolbar">
+            <label class="search">
+              <span class="visually-hidden">Search places</span>
+              <input id="point-search" type="search" placeholder="Search places" autocomplete="off" />
+            </label>
+            <button type="button" id="new-point" class="button button--primary" data-icon="plus">New</button>
+          </div>
+          <ul id="points-list" class="rows"></ul>
+          <div id="points-empty" class="empty" hidden></div>
+          <button type="button" id="clear-all-points" class="button button--quiet button--danger">Remove all places</button>
+        </div>
+        <div class="tool__body" data-view="editor" id="places-editor-view" hidden>
+          <button type="button" id="editor-back" class="back-link" data-icon="back">All places</button>
+          <h3 id="editor-title">New place</h3>
+          <p class="hint" id="editor-hint">Click the globe to set the position.</p>
+          <form id="point-form" class="form" novalidate>
+            <label class="field">
+              <span>Name</span>
+              <input id="label" name="label" type="text" maxlength="48" autocomplete="off" required />
+            </label>
+            <div class="field-row">
+              <label class="field">
+                <span>Latitude</span>
+                <input id="latitude" name="latitude" type="number" min="-90" max="90" step="any" inputmode="decimal" placeholder="52.5200" required />
+              </label>
+              <label class="field">
+                <span>Longitude</span>
+                <input id="longitude" name="longitude" type="number" min="-180" max="180" step="any" inputmode="decimal" placeholder="13.4050" required />
+              </label>
+            </div>
+            <fieldset class="field">
+              <legend>Colour</legend>
+              <div id="swatches" class="swatches"></div>
+            </fieldset>
+            <p id="form-error" class="form-error" role="alert" hidden></p>
+            <div class="form__actions">
+              <button id="submit-point" type="submit" class="button button--primary">Save place</button>
+              <button id="cancel-point" type="button" class="button">Cancel</button>
+              <button id="delete-point" type="button" class="icon-button icon-button--danger" data-icon="trash" aria-label="Remove this place" data-tip="Remove" hidden></button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="tool" data-tool="devices" data-label="Devices" data-icon="phone" data-private hidden>
+        <header class="tool__header">
+          <h2>Devices <span id="devices-count" class="count"></span></h2>
+        </header>
+        <div class="tool__body" data-view="list" id="devices-list-view">
+          <p id="connection-warning" class="notice" role="status" hidden>Connection lost. Retrying…</p>
+          <ul id="devices-list" class="rows"></ul>
+          <div id="devices-empty" class="empty" hidden></div>
+          <button type="button" id="pair-device" class="button" data-icon="plus">Pair a phone</button>
+        </div>
+        <div class="tool__body" data-view="pairing" id="devices-pairing-view" hidden>
+          <button type="button" id="pairing-back" class="back-link" data-icon="back">All devices</button>
+          <h3>Pair a phone</h3>
+          <ol class="steps">
+            <li>
+              <h4>Install Earth Tracker</h4>
+              <p id="apk-availability" class="hint"></p>
+              <a id="apk-download" class="button" data-icon="download" href="/downloads/earth-tracker.apk" download hidden>Download app</a>
+            </li>
+            <li>
+              <h4>Create a pairing code</h4>
+              <form id="pair-device-form" class="form">
+                <label class="field">
+                  <span>Device name</span>
+                  <input id="pair-device-name" type="text" maxlength="64" placeholder="My phone" autocomplete="off" required />
+                </label>
+                <button id="create-pairing-code" type="submit" class="button button--primary">Create code</button>
+              </form>
+            </li>
+            <li id="pairing-code-step" hidden>
+              <h4>Enter it in the app</h4>
+              <div class="pairing-code">
+                <output id="pairing-code"></output>
+                <button id="copy-pairing-code" type="button" class="icon-button" data-icon="copy" aria-label="Copy pairing code" data-tip="Copy"></button>
+              </div>
+              <p id="pairing-code-expiry" class="hint"></p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="tool" data-tool="daylight" data-label="Daylight" data-icon="sun" hidden>
+        <header class="tool__header"><h2>Daylight</h2></header>
+        <div class="tool__body">
+          <div class="clock">
+            <time id="solar-clock" class="clock__time"></time>
+            <span id="solar-date-label" class="clock__date"></span>
+          </div>
+
+          <div class="scrubber">
+            <div id="day-track" class="scrubber__track" aria-hidden="true"></div>
+            <input id="solar-time-slider" type="range" min="0" max="1439" step="1" aria-label="Time of day, UTC" />
+            <div class="scrubber__scale" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+          </div>
+          <p id="day-track-label" class="hint"></p>
+
+          <div class="form__actions">
+            <button type="button" id="solar-play" class="button" data-icon="play">Play the day</button>
+            <button type="button" id="solar-now" class="button" data-icon="live">Back to now</button>
+          </div>
+
+          <label class="field">
+            <span>Date</span>
+            <input id="solar-date" type="date" />
+          </label>
+          <div id="solar-presets" class="chips" role="group" aria-label="Jump to a season"></div>
+          <p id="solar-position" class="hint"></p>
+        </div>
+      </section>
+
+      <section id="gate" class="gate" hidden>
+        <div class="gate__icon" data-icon="lock"></div>
+        <h3>Unlock your workspace</h3>
+        <p id="gate-help" class="hint">Your places and devices are private. Enter the control key from your server to see them.</p>
+        <form id="unlock-form" class="form">
+          <label class="field">
+            <span>Control key</span>
+            <input id="control-key" type="password" required maxlength="512" autocomplete="current-password" aria-describedby="gate-help gate-error" />
+          </label>
+          <p id="gate-error" class="form-error" role="alert" hidden></p>
+          <button id="unlock-button" type="submit" class="button button--primary">Unlock</button>
+        </form>
+        <p class="hint">You stay signed in for up to eight hours. The key is never stored in this browser.</p>
+      </section>
+    </aside>
+
+    <button type="button" id="time-pill" class="time-pill" aria-label="Open daylight controls">
+      <i class="time-pill__dot" aria-hidden="true"></i><span id="time-pill-mode">Live</span>
+      <time id="time-pill-time"></time>
+    </button>
+
+    <div class="controls" role="toolbar" aria-label="Map controls" aria-orientation="vertical">
+      <div class="controls__group">
+        <button type="button" id="toggle-rotation" data-icon="pause" aria-pressed="true" aria-label="Rotate the globe" data-tip="Pause rotation"></button>
+        <button type="button" id="reset-view" data-icon="globe" aria-label="Show the whole globe" data-tip="Whole globe"></button>
+        <button type="button" id="locate-me" data-icon="locate" aria-label="Show my location" data-tip="My location"></button>
+      </div>
+      <div class="controls__group">
+        <button type="button" id="compass" data-icon="compass" aria-label="Point north" data-tip="Point north"></button>
+        <button type="button" id="zoom-in" data-icon="plus" aria-label="Zoom in" data-tip="Zoom in"></button>
+        <button type="button" id="zoom-out" data-icon="minus" aria-label="Zoom out" data-tip="Zoom out"></button>
+      </div>
+    </div>
+
+    <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+    <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+      <form method="dialog">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-text"></p>
+        <div class="dialog__actions">
+          <button value="cancel" class="button">Cancel</button>
+          <button value="confirm" id="confirm-accept" class="button button--danger-solid"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="help-dialog" class="dialog" aria-labelledby="help-title">
+      <form method="dialog">
+        <h2 id="help-title">Working with the globe</h2>
+        <dl class="shortcuts">
+          <dt>Click the globe</dt><dd>See the place and save it</dd>
+          <dt>Click a marker</dt><dd>See its details</dd>
+          <dt>Drag a place</dt><dd>Move it</dd>
+          <dt><kbd>Shift</kbd> click the globe</dt><dd>Save a place at once</dd>
+          <dt><kbd>Alt</kbd> click a place</dt><dd>Remove it</dd>
+          <dt>Right-drag, or <kbd>Ctrl</kbd> drag</dt><dd>Turn and tilt the view</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Close what is open</dd>
+        </dl>
+        <div class="dialog__actions"><button class="button button--primary">Done</button></div>
+      </form>
+    </dialog>
   </body>
 </html>

@@ -13,7 +13,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = ROOT / "assets" / "textures"
@@ -24,8 +24,13 @@ SOURCES = {
     "land": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_land.geojson",
     "lakes": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_lakes.geojson",
 }
-# Power-of-two sizes allow mipmapping on every WebGL implementation; 4096 is the portable texture limit.
-COLOR_SIZE = (4096, 2048)
+# The 1024 px preview lets the globe appear almost immediately; the sharp version fades in over it. 5400 px is
+# the native size of the source. 4096 px is the portable limit and a power of two, which WebGL 1 needs for mipmaps.
+DAY_VARIANTS = {
+    "earth-day-preview.jpg": ((1024, 512), 74),
+    "earth-day.jpg": ((4096, 2048), 86),
+    "earth-day-5k.jpg": ((5400, 2700), 86),
+}
 # Night lights also ship at 8192 px (about 5 km per texel) for GPUs that allow it; the source is 13500 px wide.
 NIGHT_SIZES = {"earth-night.jpg": (4096, 2048), "earth-night-8k.jpg": (8192, 4096)}
 MASK_SIZE = (2048, 1024)
@@ -33,6 +38,10 @@ MASK_SIZE = (2048, 1024)
 NIGHT_LIGHT_FLOOR = 54
 # Lifts dim suburban light that the floor subtraction would otherwise flatten.
 NIGHT_LIGHT_GAMMA = 0.8
+
+# Blue Marble leaves several large lakes (Victoria, Tanganyika, Albert) pure black, which reads as missing data.
+LAKE_COLOR = (12, 30, 58)
+LAKE_BLACK_LEVEL = 40
 
 Image.MAX_IMAGE_PIXELS = None
 
@@ -48,9 +57,23 @@ def fetch(name: str) -> Path:
     return path
 
 
+def fill_black_lakes(image: Image.Image) -> Image.Image:
+    lakes = Image.new("L", image.size, 0)
+    draw_features(ImageDraw.Draw(lakes), fetch("lakes"), fill=255, hole_fill=0, size=image.size)
+    # Reach a little past the simplified outlines; only near-black pixels change, so real shoreline stays as it is.
+    lakes = lakes.filter(ImageFilter.MaxFilter(7))
+    red, green, blue = image.split()
+    brightest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    darkness = brightest.point(lambda value: max(0, round(255 * (1 - value / LAKE_BLACK_LEVEL))))
+    mask = ImageChops.multiply(lakes, darkness)
+    return Image.composite(Image.new("RGB", image.size, LAKE_COLOR), image, mask)
+
+
 def build_day() -> None:
-    image = Image.open(fetch("day")).convert("RGB").resize(COLOR_SIZE, Image.Resampling.LANCZOS)
-    image.save(OUTPUT_DIR / "earth-day.jpg", quality=86, optimize=True, progressive=True)
+    image = fill_black_lakes(Image.open(fetch("day")).convert("RGB"))
+    for name, (size, quality) in DAY_VARIANTS.items():
+        variant = image if image.size == size else image.resize(size, Image.Resampling.LANCZOS)
+        variant.save(OUTPUT_DIR / name, quality=quality, optimize=True, progressive=True)
 
 
 def build_night() -> None:

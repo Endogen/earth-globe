@@ -1,22 +1,37 @@
-import { getSiderealAngle, getSolarPosition, getSunDirection, smoothStep } from "./solar.js?v=0.5.0";
+import { getSiderealAngle, getSolarPosition, getSunDirection, smoothStep } from "./solar.js?v=0.6.0";
 
 export const EARTH_LAYER_ID = "earth-lighting";
 const MESH_STEP_DEGREES = 2.5;
 const MERCATOR_MAX_LATITUDE_RADIANS = 1.4844222297453324;
 const LIVE_SUN_REFRESH_MS = 1_000;
 const MAX_ANISOTROPY = 8;
+// Rows of a texture uploaded per frame. Sending a whole 8k texture at once would stall the animation.
+const UPLOAD_STRIP_ROWS = 256;
+// How long a texture that arrives late takes to blend in, so nothing ever pops.
+const TEXTURE_FADE_MS = 900;
+const BASE_MAP_FADE_MS = 600;
+// Base-map tiles start loading just below this zoom (see base-style.js).
+const BASE_MAP_PRELOAD_ZOOM = 3;
 // Sources are listed largest first; the largest one the GPU can hold is used.
 const TEXTURES = {
-  day: { unit: 0, format: "RGB", sources: [{ url: "/assets/textures/earth-day.jpg", width: 4096 }] },
+  preview: { unit: 3, channels: 4, sources: [{ url: "/assets/textures/earth-day-preview.jpg", width: 1024 }] },
+  day: {
+    unit: 0,
+    channels: 4,
+    sources: [
+      { url: "/assets/textures/earth-day-5k.jpg", width: 5400 },
+      { url: "/assets/textures/earth-day.jpg", width: 4096 }
+    ]
+  },
   night: {
     unit: 1,
-    format: "LUMINANCE",
+    channels: 1,
     sources: [
       { url: "/assets/textures/earth-night-8k.jpg", width: 8192 },
       { url: "/assets/textures/earth-night.jpg", width: 4096 }
     ]
   },
-  water: { unit: 2, format: "LUMINANCE", sources: [{ url: "/assets/textures/earth-water.png", width: 2048 }] }
+  water: { unit: 2, channels: 1, sources: [{ url: "/assets/textures/earth-water.png", width: 2048 }] }
 };
 
 const SURFACE_VERTEX_SHADER = `
@@ -42,7 +57,9 @@ void main() {
 
 // Lighting shared by the sphere mesh (globe rendering) and the ground pass (flat rendering at high zoom).
 const SURFACE_SHADING = `
+uniform sampler2D u_preview;
 uniform sampler2D u_day;
+uniform float u_day_mix;
 uniform sampler2D u_night;
 uniform sampler2D u_water;
 uniform vec3 u_sun;
@@ -53,6 +70,7 @@ uniform vec2 u_night_size;
 uniform float u_pixel_ratio;
 uniform float u_glint;
 uniform float u_max_darkness;
+uniform float u_earthshine;
 
 // Cubic B-spline weights. Four bilinear taps at shifted positions reproduce the 16-tap bicubic filter.
 vec4 bSplineWeights(float t) {
@@ -94,10 +112,16 @@ vec4 shadeSurface(vec3 normal, vec2 uv) {
   float darkness = u_max_darkness * (1.0 - daylight * lowSun);
 
   float dusk = exp(-pow((elevation - 0.5) / 4.5, 2.0));
-  vec3 shadowColor = mix(vec3(0.010, 0.018, 0.045), vec3(0.42, 0.17, 0.08), dusk * 0.45);
 
-  vec3 day = textureGrad(u_day, uv, uvDx, uvDy).rgb;
-  day = mix(vec3(dot(day, vec3(0.2126, 0.7152, 0.0722))), day, 1.12);
+  vec3 day = mix(textureGrad(u_preview, uv, uvDx, uvDy).rgb, textureGrad(u_day, uv, uvDx, uvDy).rgb, u_day_mix);
+  float luminance = dot(day, vec3(0.2126, 0.7152, 0.0722));
+  // A gentle grade: richer colour and more light in the mid tones, with black and white left in place.
+  day = clamp(mix(vec3(luminance), day, 1.08), 0.0, 1.0);
+  day = pow(day, vec3(0.88));
+
+  // Moonlit blue rather than black, bright enough to recognise every continent on the night side.
+  vec3 night = vec3(0.010, 0.019, 0.044) + vec3(0.17, 0.25, 0.42) * pow(luminance, 0.8) * u_earthshine;
+  vec3 shadowColor = mix(night, vec3(0.42, 0.17, 0.08), dusk * 0.4);
 
   // CSS pixels covered by one texel of the night-lights data at this fragment. Derivatives are in
   // device pixels; dividing by the pixel ratio makes the fade track perceived blur on any display.
@@ -116,7 +140,7 @@ vec4 shadeSurface(vec3 normal, vec2 uv) {
 
   vec3 viewDirection = normalize(u_eye - normal);
   float highlight = max(dot(normal, normalize(u_sun + viewDirection)), 0.0);
-  float glint = (0.85 * pow(highlight, 900.0) + 0.14 * pow(highlight, 55.0))
+  float glint = (0.5 * pow(highlight, 700.0) + 0.1 * pow(highlight, 40.0))
     * textureGrad(u_water, uv, uvDx, uvDy).r * smoothstep(-1.0, 6.0, elevation) * u_glint;
   vec3 glintColor = mix(vec3(1.0, 0.56, 0.3), vec3(1.0, 0.97, 0.9), smoothstep(2.0, 20.0, elevation));
 
@@ -383,12 +407,18 @@ export function getLocalGroundProjection(matrix) {
   return inverseLocal ? { origin, inverseLocal } : null;
 }
 
-/** Zoom-dependent blend levels: photographic from orbit, a readable map when zoomed in. */
-export function getEarthLayerSettings(zoom, globeness = 1) {
+/**
+ * Zoom-dependent blend levels: photographic from orbit, a readable map when zoomed in.
+ * `baseMapMix` is 0 until the street map has loaded; the imagery stands in for it up to regional zooms.
+ */
+export function getEarthLayerSettings(zoom, globeness = 1, baseMapMix = 1) {
+  const imagery = 1 - smoothStep(3.6, 5.4, zoom);
+  const standIn = (1 - baseMapMix) * (1 - smoothStep(5.4, 7, zoom));
   return {
-    imagery: 1 - smoothStep(3.2, 5, zoom),
+    imagery: Math.max(imagery, standIn),
     glint: (1 - smoothStep(3.5, 5.5, zoom)) * globeness,
-    maxDarkness: 0.93 - 0.21 * smoothStep(4, 11, zoom),
+    // The base map is dark already: shading it further at street level would only cost legibility.
+    maxDarkness: 0.95 * (1 - smoothStep(4.4, 7, zoom)),
     atmosphere: (1 - smoothStep(5, 7, zoom)) * globeness
   };
 }
@@ -488,8 +518,17 @@ export class EarthLayer {
     this.groundProgram = null;
     this.textures = {};
     this.textureSizes = {};
-    this.pendingImages = {};
+    this.uploads = [];
+    this.textureMix = { preview: 0, day: 0, night: 0, water: 0 };
+    this.baseMapMix = 0;
+    this.baseMapReady = false;
+    this.lastFrameTime = null;
     this.failed = false;
+    /** Settles once the globe can be shown: imagery is on the GPU, or is known to be unavailable. */
+    this.ready = new Promise((resolve) => { this.resolveReady = resolve; });
+    // Start on the small preview before the map exists; the network is idle at that point.
+    this.previewImage = loadTextureImage(TEXTURES.preview.sources[0].url);
+    this.previewImage.catch(() => {});
     this.setSun(solarPosition, { live });
   }
 
@@ -522,25 +561,65 @@ export class EarthLayer {
       gl.getExtension("EXT_shader_texture_lod");
       if (!gl.getExtension("OES_standard_derivatives")) {
         this.failed = true;
+        this.resolveReady();
         console.warn("This GPU lacks shader derivatives; the globe renders without lighting effects.");
         return;
       }
     }
 
-    const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    Object.entries(TEXTURES).forEach(([name, { sources }]) => {
-      const { url } = pickTextureSource(sources, maxTextureSize);
-      loadTextureImage(url).then(
-        (image) => {
-          if (!this.map) {
-            image.close?.();
-            return;
-          }
-          this.pendingImages[name] = image;
-          this.map.triggerRepaint();
-        },
-        () => console.warn(`Globe texture ${url} could not be loaded; continuing without it.`)
-      );
+    // WebGL 1 cannot build mipmaps for textures that are not a power of two, which rules out the 5400 px one.
+    const maxTextureSize = webgl2 ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : 4096;
+    const preview = this.#prepareTexture("preview", this.previewImage);
+    const day = this.#loadTexture("day", maxTextureSize);
+    this.#loadTexture("night", maxTextureSize);
+    this.#loadTexture("water", maxTextureSize);
+    Promise.all([preview, day]).then((loaded) => {
+      if (!loaded.some(Boolean)) this.resolveReady();
+    });
+  }
+
+  #loadTexture(name, maxTextureSize) {
+    return this.#prepareTexture(name, loadTextureImage(pickTextureSource(TEXTURES[name].sources, maxTextureSize).url));
+  }
+
+  /** Queues a decoded image for upload. Resolves to whether that worked. */
+  async #prepareTexture(name, imagePromise) {
+    try {
+      const image = await imagePromise;
+      if (!this.map) {
+        image.close?.();
+        return false;
+      }
+      this.uploads.push({ name, image, width: image.width, height: image.height, nextRow: 0, strip: null, texture: null });
+      this.map.triggerRepaint();
+      return true;
+    } catch {
+      console.warn(`The globe's ${name} texture could not be loaded; continuing without it.`);
+      return false;
+    }
+  }
+
+  /** Cuts the next strip out of an image. One at a time: cutting them all at once would drop frames. */
+  #cutStrip(upload) {
+    const y = upload.nextRow;
+    if (y >= upload.height) return;
+    const rows = typeof createImageBitmap === "function" ? Math.min(UPLOAD_STRIP_ROWS, upload.height - y) : upload.height;
+    upload.nextRow += rows;
+    upload.cutting = true;
+    const cut = rows === upload.height
+      ? Promise.resolve(upload.image)
+      : createImageBitmap(upload.image, 0, y, upload.width, rows);
+    cut.then((source) => {
+      upload.cutting = false;
+      if (!this.map) {
+        source.close?.();
+        return;
+      }
+      upload.strip = { y, source };
+      this.map.triggerRepaint();
+    }, (error) => {
+      console.warn(`The globe's ${upload.name} texture could not be prepared; continuing without it.`, error);
+      this.uploads = this.uploads.filter((entry) => entry !== upload);
     });
   }
 
@@ -550,22 +629,29 @@ export class EarthLayer {
     this.atmosphereProgram = null;
     this.groundProgram = null;
     Object.values(this.textures).forEach((texture) => gl.deleteTexture(texture));
-    Object.values(this.pendingImages).forEach((image) => image.close?.());
+    this.uploads.forEach(({ texture, image, strip }) => {
+      if (texture) gl.deleteTexture(texture);
+      image.close?.();
+      strip?.source.close?.();
+    });
     [this.meshBuffer, this.indexBuffer, this.quadBuffer].forEach((buffer) => gl.deleteBuffer(buffer));
     this.surfacePrograms.clear();
     this.textures = {};
     this.textureSizes = {};
-    this.pendingImages = {};
+    this.uploads = [];
     this.map = null;
   }
 
   render(gl, args) {
     if (this.failed) return;
     try {
-      this.#uploadPendingTextures(gl);
+      this.#uploadNextStrip(gl);
       this.#refreshLiveSun();
+      this.#advanceBlends();
       this.#draw(gl, args);
+      if (this.textures.preview || this.textures.day) this.resolveReady();
     } catch (error) {
+      this.resolveReady();
       // A broken GPU path must never take the rest of the map down with it.
       this.failed = true;
       console.error(error);
@@ -580,26 +666,79 @@ export class EarthLayer {
     this.siderealAngle = getSiderealAngle(this.solarPosition.date);
   }
 
-  #uploadPendingTextures(gl) {
-    Object.entries(this.pendingImages).forEach(([name, image]) => {
-      const format = gl[TEXTURES[name].format];
-      const texture = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, format, format, gl.UNSIGNED_BYTE, image);
-      gl.generateMipmap(gl.TEXTURE_2D);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      if (this.anisotropy) {
-        const limit = gl.getParameter(this.anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
-        gl.texParameterf(gl.TEXTURE_2D, this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(MAX_ANISOTROPY, limit));
-      }
-      this.textures[name] = texture;
-      this.textureSizes[name] = [image.width, image.height];
-      image.close?.();
+  /** Uploads one strip of one texture per frame, then builds its mipmaps in a frame of their own. */
+  #uploadNextStrip(gl) {
+    const upload = this.uploads[0];
+    if (!upload || upload.cutting) return;
+    const single = TEXTURES[upload.name].channels === 1;
+    const format = single ? gl.RED ?? gl.LUMINANCE : gl.RGBA;
+    const internalFormat = single ? gl.R8 ?? gl.LUMINANCE : gl.RGBA;
+    this.map.triggerRepaint();
+
+    gl.activeTexture(gl.TEXTURE0);
+    if (!upload.texture) {
+      upload.texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, upload.texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, upload.width, upload.height, 0, format, gl.UNSIGNED_BYTE, null);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, upload.texture);
+
+    if (upload.strip) {
+      const { y, source } = upload.strip;
+      // MapLibre leaves its own row alignment behind, which single-channel rows do not satisfy.
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, format, gl.UNSIGNED_BYTE, source);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      source.close?.();
+      upload.strip = null;
+    }
+    if (upload.nextRow < upload.height) {
+      this.#cutStrip(upload);
+      return;
+    }
+
+    upload.image.close?.();
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (this.anisotropy) {
+      const limit = gl.getParameter(this.anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+      gl.texParameterf(gl.TEXTURE_2D, this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(MAX_ANISOTROPY, limit));
+    }
+    this.textures[upload.name] = upload.texture;
+    this.textureSizes[upload.name] = [upload.width, upload.height];
+    this.uploads.shift();
+  }
+
+  #advanceBlends() {
+    const now = performance.now();
+    const elapsed = this.lastFrameTime === null ? 0 : Math.min(100, now - this.lastFrameTime);
+    this.lastFrameTime = now;
+    let animating = false;
+
+    Object.keys(this.textureMix).forEach((name) => {
+      if (!this.textures[name] || this.textureMix[name] >= 1) return;
+      // The first imagery on screen is revealed together with the page, so it needs no fade of its own.
+      const immediate = name === "preview" || (name === "day" && !this.textures.preview);
+      this.textureMix[name] = immediate ? 1 : Math.min(1, this.textureMix[name] + elapsed / TEXTURE_FADE_MS);
+      animating = true;
     });
-    this.pendingImages = {};
+
+    // Keep the photograph up until the street map beneath it has actually arrived, then cross-fade once.
+    const zoom = this.map.getZoom();
+    if (zoom < BASE_MAP_PRELOAD_ZOOM) {
+      this.baseMapReady = false;
+      this.baseMapMix = 0;
+    } else {
+      this.baseMapReady ||= this.map.areTilesLoaded();
+      if (this.baseMapReady && this.baseMapMix < 1) {
+        this.baseMapMix = Math.min(1, this.baseMapMix + elapsed / BASE_MAP_FADE_MS);
+        animating = true;
+      }
+    }
+    if (animating) this.map.triggerRepaint();
   }
 
   #meshProgram(gl, shaderData) {
@@ -621,7 +760,9 @@ export class EarthLayer {
     const projection = args.defaultProjectionData;
     const globe = args.shaderData.define.includes("GLOBE");
     const globeness = globe ? projection.projectionTransition : 0;
-    const settings = getEarthLayerSettings(this.map.getZoom(), globeness);
+    const settings = getEarthLayerSettings(this.map.getZoom(), globeness, smoothStep(0, 1, this.baseMapMix));
+    // At street level every effect has faded out, so the pass would only burn fill rate.
+    if (settings.imagery + settings.maxDarkness + settings.atmosphere < 0.001) return;
     const eye = globeness > 0 ? getCameraPosition(projection.mainMatrix) : null;
 
     gl.disable(gl.DEPTH_TEST);
@@ -645,14 +786,16 @@ export class EarthLayer {
       gl.bindTexture(gl.TEXTURE_2D, this.textures[name] ?? null);
       gl.uniform1i(uniforms[`u_${name}`], unit);
     });
-    const ready = (name) => (this.textures[name] ? 1 : 0);
+    const mix = (name) => smoothStep(0, 1, this.textureMix[name]);
     gl.uniform3f(uniforms.u_sun, ...this.sunDirection);
     gl.uniform3f(uniforms.u_eye, ...(eye ?? [0, 0, 0]));
-    gl.uniform1f(uniforms.u_imagery, settings.imagery * ready("day"));
-    gl.uniform1f(uniforms.u_lights, ready("night"));
+    gl.uniform1f(uniforms.u_imagery, settings.imagery * Math.max(mix("preview"), mix("day")));
+    gl.uniform1f(uniforms.u_day_mix, mix("day"));
+    gl.uniform1f(uniforms.u_earthshine, settings.imagery);
+    gl.uniform1f(uniforms.u_lights, mix("night"));
     gl.uniform2f(uniforms.u_night_size, ...(this.textureSizes.night ?? [1, 1]));
     gl.uniform1f(uniforms.u_pixel_ratio, gl.drawingBufferWidth / Math.max(1, this.map.getCanvas().clientWidth));
-    gl.uniform1f(uniforms.u_glint, eye ? settings.glint * ready("water") : 0);
+    gl.uniform1f(uniforms.u_glint, eye ? settings.glint * mix("water") : 0);
     gl.uniform1f(uniforms.u_max_darkness, settings.maxDarkness);
   }
 

@@ -8,21 +8,6 @@ export function getDeviceRefreshDelay({ hidden = false, hasActiveRequest = false
   return hasActiveRequest ? 750 : 4_000;
 }
 
-export function getDeviceRefreshStatus({
-  hadActiveRequest = false,
-  hasActiveRequest = false,
-  previousDeviceCount = 0,
-  deviceCount = 0
-} = {}) {
-  if (hasActiveRequest) {
-    return "Waiting for the requested location…";
-  }
-  if (hadActiveRequest || previousDeviceCount !== deviceCount) {
-    return "Device status is live. Location timestamps and accuracy are shown below.";
-  }
-  return null;
-}
-
 export class DevicesStore extends EventTarget {
   constructor(apiClient) {
     super();
