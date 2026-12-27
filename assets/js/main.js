@@ -250,10 +250,6 @@ async function bootstrap() {
   const session = restoreSession();
   config = await apiClient.getConfig();
   document.title = config.app_title;
-  apiClient.getTrackingStatus().then(
-    ({ apk_available: available }) => devicesPanel.setApkAvailable(available),
-    () => devicesPanel.setApkAvailable(false)
-  );
 
   const { baseMapAvailable } = await map.mount(config, { padding: shell.getPadding() });
   map.setPoints(points);

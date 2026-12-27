@@ -98,15 +98,17 @@ To expose the app beyond your machine, choose the host and network controls deli
 
 Earth Tracker runs on a standard, unrooted Android phone. Once you start tracking, you can close the app screen. A foreground service keeps the connection to your server open. It requests one high-accuracy location fix only when the website asks, saves the result to a durable on-device outbox, and retries the upload until the server acknowledges it. The server also redelivers commands that were not completed.
 
-### 1. Build the APK
+### 1. Download or build the APK
 
-Install Android SDK 36 and Java 17, then run:
+On your phone, open **Devices → Pair a phone → Download app** to get the [latest Earth Tracker APK](https://github.com/Endogen/earth-globe/releases/latest/download/earth-tracker.apk) from GitHub. The website works without a local APK. When publishing a new release, attach the APK as `earth-tracker.apk` so the download link keeps working.
+
+To build your own APK, install Android SDK 36 and Java 17, then run:
 
 ```bash
 ./scripts/build_android.sh
 ```
 
-This produces an installable, debug-signed personal APK at `downloads/earth-tracker.apk`. While the FastAPI app is running, the same file is available at `/downloads/earth-tracker.apk` and Devices → Pair a phone shows a Download app button.
+This produces a debug-signed APK at `downloads/earth-tracker.apk`. FastAPI serves this local build at `/downloads/earth-tracker.apk`. The Download app button always uses GitHub.
 
 The debug signature is suitable for personal sideloading. Keep the same signing key if you want later APKs to install as updates over the existing app.
 Debug builds allow plain HTTP only so a phone can reach a private LAN address during local testing; release builds reject cleartext traffic. Prefer HTTPS or an encrypted private network whenever possible because device credentials and coordinates are sensitive.

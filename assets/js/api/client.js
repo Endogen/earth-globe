@@ -72,10 +72,6 @@ export class ApiClient extends EventTarget {
     });
   }
 
-  async getTrackingStatus() {
-    return this.#request("/tracking/status");
-  }
-
   async listDevices() {
     return this.#trackingRequest("/devices");
   }

@@ -62,13 +62,6 @@ export class DevicesPanel {
     byId("connection-warning").hidden = connected;
   }
 
-  setApkAvailable(available) {
-    byId("apk-download").hidden = !available;
-    byId("apk-availability").textContent = available
-      ? "Open this page on the phone to download it, or copy the file over."
-      : "The app has not been built on this server yet. Run scripts/build_android.sh to create it.";
-  }
-
   showPairingCode(pairing) {
     byId("pairing-code").value = pairing.code;
     byId("pairing-code-expiry").textContent = `Works once, until ${formatTimestamp(pairing.expires_at)}.`;
