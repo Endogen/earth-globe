@@ -22,6 +22,7 @@ from .config import (
     get_or_create_tracking_admin_token,
     settings,
 )
+from .releases import ApkReleaseCache
 from .storage import PointDataError, PointRepository
 from .tracking import TrackingDataError, TrackingRepository
 
@@ -39,6 +40,7 @@ def create_app(
         app.state.tracking_repository = tracking_repository or TrackingRepository(TRACKING_DATABASE_FILE)
         app.state.tracking_admin_token = tracking_admin_token or get_or_create_tracking_admin_token()
         app.state.downloads_dir = downloads_dir
+        app.state.apk_releases = ApkReleaseCache()
         downloads_dir.mkdir(parents=True, exist_ok=True)
         yield
 

@@ -18,6 +18,7 @@ from ...models import (
     TrackedDevice,
     TrackingStatus,
 )
+from ...releases import APK_NAME
 from ...tracking import TrackingRepository
 
 router = APIRouter(tags=["device tracking"])
@@ -25,7 +26,10 @@ router = APIRouter(tags=["device tracking"])
 
 @router.get("/tracking/status", response_model=TrackingStatus)
 def tracking_status(request: Request) -> TrackingStatus:
-    return TrackingStatus(apk_available=(request.app.state.downloads_dir / "earth-tracker.apk").is_file())
+    return TrackingStatus(
+        apk_available=(request.app.state.downloads_dir / APK_NAME).is_file(),
+        latest_apk_version=request.app.state.apk_releases.latest_version(),
+    )
 
 
 @router.post(

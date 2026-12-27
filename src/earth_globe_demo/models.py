@@ -158,3 +158,4 @@ class LocationFailureCreate(BaseModel):
 class TrackingStatus(BaseModel):
     enabled: bool = True
     apk_available: bool = False
+    latest_apk_version: str | None = None

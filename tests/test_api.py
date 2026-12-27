@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from stat import S_IMODE
 
 import pytest
@@ -57,6 +58,55 @@ def test_health_and_config(client: TestClient) -> None:
     response = client.get("/api/config")
     assert response.status_code == 200
     assert response.json()["app_title"] == "Earth Marker Studio"
+
+
+def test_tracking_status_uses_cached_github_apk_even_without_local_build(client: TestClient, monkeypatch) -> None:
+    calls = []
+    now = 0
+
+    def github(url, *, timeout):
+        calls.append(url)
+        version = b"1.10.2" if len(calls) == 1 else b"1.10.3"
+        return BytesIO(b'{"tag_name":"android-v' + version + b'","assets":[{"name":"earth-tracker.apk"}]}')
+
+    monkeypatch.setattr("earth_globe_demo.releases.monotonic", lambda: now)
+    monkeypatch.setattr("urllib.request.urlopen", github)
+    for now in (0, 299):
+        response = client.get("/api/tracking/status")
+        assert response.json()["latest_apk_version"] == "1.10.2"
+    assert calls == ["https://api.github.com/repos/Endogen/earth-globe/releases/latest"]
+    now = 300
+    assert client.get("/api/tracking/status").json()["latest_apk_version"] == "1.10.3"
+
+
+@pytest.mark.parametrize("release", [
+    b'{"tag_name":"android-v1.2.3","assets":[{"name":"earth-tracker.apk.sha256"}]}',
+    b'{"tag_name":"unrelated","assets":[{"name":"earth-tracker.apk"}]}',
+    b'{"message":"rate limited"}',
+    b'not JSON',
+])
+def test_tracking_status_skips_unusable_releases(client: TestClient, monkeypatch, release: bytes) -> None:
+    monkeypatch.setattr("urllib.request.urlopen", lambda url, timeout: BytesIO(release))
+    assert client.get("/api/tracking/status").json()["latest_apk_version"] is None
+
+
+def test_tracking_status_retries_after_github_failure(client: TestClient, monkeypatch) -> None:
+    calls = []
+    now = 0
+
+    def github(url, *, timeout):
+        calls.append(url)
+        if len(calls) == 1:
+            raise TimeoutError
+        return BytesIO(b'{"tag_name":"android-v0.2.2","assets":[{"name":"earth-tracker.apk"}]}')
+
+    monkeypatch.setattr("earth_globe_demo.releases.monotonic", lambda: now)
+    monkeypatch.setattr("urllib.request.urlopen", github)
+    for now in (0, 59):
+        assert client.get("/api/tracking/status").json()["latest_apk_version"] is None
+    assert len(calls) == 1
+    now = 60
+    assert client.get("/api/tracking/status").json()["latest_apk_version"] == "0.2.2"
 
 
 def test_point_crud_normalizes_labels(client: TestClient) -> None:
@@ -115,6 +165,19 @@ def test_clear_points_reports_removed_count(client: TestClient) -> None:
     response = client.delete("/api/points")
     assert response.status_code == 200
     assert response.json() == {"removed_count": 2}
+
+
+def test_device_check_in_refreshes_the_installed_version_without_repairing(client: TestClient) -> None:
+    admin = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
+    code = client.post("/api/devices/pairing-codes", headers=admin, json={"device_name": "Pixel"}).json()["code"]
+    credentials = client.post(
+        "/api/device/register", json={"pairing_code": code, "device_name": "Pixel", "app_version": "0.2.1"}
+    ).json()
+    assert client.get("/api/devices", headers=admin).json()[0]["app_version"] == "0.2.1"
+    for agent in ("EarthTrackerAndroid/0.2.2", "testclient", "EarthTrackerAndroid/invalid"):
+        headers = {"Authorization": f"Bearer {credentials['device_token']}", "User-Agent": agent}
+        assert client.get("/api/device/commands?wait_seconds=0", headers=headers).status_code == 204
+        assert client.get("/api/devices", headers=admin).json()[0]["app_version"] == "0.2.2"
 
 
 def test_device_pairing_and_reliable_location_request_flow(client: TestClient) -> None:

@@ -4,6 +4,7 @@ import hmac
 
 from fastapi import Depends, Header, HTTPException, Request, status
 
+from .releases import reported_version
 from .storage import PointRepository
 from .tracking import TrackingRepository
 
@@ -41,6 +42,7 @@ def require_tracking_admin(
 
 def authenticate_device(
     authorization: str | None = Header(default=None),
+    user_agent: str = Header(default=""),
     repository: TrackingRepository = Depends(get_tracking_repository),
 ) -> str:
-    return repository.authenticate_device(_bearer_token(authorization))
+    return repository.authenticate_device(_bearer_token(authorization), reported_version(user_agent))

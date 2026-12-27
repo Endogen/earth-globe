@@ -161,7 +161,7 @@ class TrackingRepository:
 
         return DeviceCredentials(device_id=device_id, device_token=device_token)
 
-    def authenticate_device(self, device_token: str) -> str:
+    def authenticate_device(self, device_token: str, app_version: str | None = None) -> str:
         now = _utc_now()
         with self._locked_connection() as connection:
             device = connection.execute(
@@ -171,8 +171,8 @@ class TrackingRepository:
             if device is None:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid device credential")
             connection.execute(
-                "UPDATE devices SET last_seen_at = ? WHERE id = ?",
-                (_as_timestamp(now), device["id"]),
+                "UPDATE devices SET last_seen_at = ?, app_version = COALESCE(?, app_version) WHERE id = ?",
+                (_as_timestamp(now), app_version, device["id"]),
             )
             return str(device["id"])
 
