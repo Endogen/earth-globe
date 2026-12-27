@@ -100,7 +100,9 @@ Earth Tracker runs on a standard, unrooted Android phone. Once you start trackin
 
 ### 1. Download or build the APK
 
-On your phone, open **Devices → Pair a phone → Download app** to get the [latest Earth Tracker APK](https://github.com/Endogen/earth-globe/releases/latest/download/earth-tracker.apk) from GitHub. The website works without a local APK. When publishing a new release, attach the APK as `earth-tracker.apk` so the download link keeps working.
+On your phone, open **Devices → Pair a phone → Download app** to get the [latest Earth Tracker APK](https://github.com/Endogen/earth-globe/releases/latest/download/earth-tracker.apk) from GitHub. The button shows the latest release version. When publishing, use a tag such as `android-v0.2.2` and attach the APK as `earth-tracker.apk`.
+
+**Devices** shows the last version each phone reported and offers an update link for older versions. The version refreshes when the phone contacts the server, so you can update without pairing again. The server caches GitHub release information for five minutes. If the lookup fails, the download still works and version comparisons pause until the next successful check.
 
 To build your own APK, install Android SDK 36 and Java 17, then run:
 
@@ -241,7 +243,7 @@ cd android && ./gradlew assembleDebug lintDebug testDebugUnitTest
 - `POST /api/points` (control key or session)
 - `PUT /api/points/{point_id}` (control key or session)
 - `DELETE /api/points/{point_id}` (control key or session)
-- `GET /api/tracking/status`
+- `GET /api/tracking/status` (local APK availability and latest GitHub APK version)
 - `POST /api/devices/pairing-codes` (control key)
 - `GET /api/devices` (control key)
 - `POST /api/devices/{device_id}/location-requests` (control key)

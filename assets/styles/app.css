@@ -923,6 +923,20 @@ input[type="number"]::-webkit-inner-spin-button {
   gap: 12px;
 }
 
+.device__app {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--text-2);
+  font-size: var(--size-s);
+}
+
+.device__update {
+  color: var(--blue);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
 .device__location {
   color: var(--text-2);
   font-size: 0.875rem;

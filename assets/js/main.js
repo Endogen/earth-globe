@@ -19,6 +19,7 @@ const TIME_JUMP_MS = 1_100;
 // "Play the day" runs a full day in this many seconds.
 const DAY_PLAYBACK_SECONDS = 24;
 const CLOCK_REFRESH_MS = 1_000;
+const RELEASE_REFRESH_MS = 60_000;
 const CREDITS_MS = 6_000;
 
 hydrateIcons();
@@ -35,6 +36,7 @@ const map = new MapController({ containerId: "map" });
 let config = null;
 let points = [];
 let devices = [];
+let latestApkVersion = null;
 let currentLocation = null;
 let unlocked = false;
 // Bumped whenever access changes, so responses that belong to an earlier session are dropped.
@@ -148,7 +150,7 @@ pointsStore.subscribe((next) => {
 
 devicesStore.subscribe((next) => {
   devices = next;
-  devicesPanel.render(devices);
+  devicesPanel.render(devices, latestApkVersion);
   map.setTrackedDevices(devices);
   if (selection?.kind === "device" && !findDevice(selection.id)) select(null);
 });
@@ -159,7 +161,8 @@ devicesStore.subscribe((next) => {
 shell.addEventListener("layout", () => map.setPadding(shell.getPadding()));
 shell.addEventListener("toolchange", ({ detail }) => {
   if (detail.tool !== "places" && editing) stopEditor();
-  if (detail.tool !== "devices") closePairing();
+  if (detail.tool === "devices") refreshApkVersion();
+  else closePairing();
   if (detail.tool === "daylight") refreshSunPanel();
   if (detail.tool && shell.isSheet && selection) select(null);
 });
@@ -192,6 +195,7 @@ document.addEventListener("keydown", (event) => {
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && sun.live) setSun(new Date(), { live: true });
+  if (!document.hidden) refreshApkVersion();
   if (unlocked) scheduleDeviceRefresh(document.hidden ? null : 0);
 });
 
@@ -593,6 +597,14 @@ async function showMyLocation() {
 
 // ---------------------------------------------------------------------------------------------------------
 // Devices
+
+async function refreshApkVersion() {
+  if (shell.activeTool !== "devices" || document.hidden) return;
+  latestApkVersion = await apiClient.getLatestApkVersion().catch(() => null);
+  devicesPanel.render(devices, latestApkVersion);
+}
+
+setInterval(refreshApkVersion, RELEASE_REFRESH_MS);
 
 function scheduleDeviceRefresh(delay = null) {
   clearTimeout(deviceRefreshTimer);

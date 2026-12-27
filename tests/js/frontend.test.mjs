@@ -49,7 +49,7 @@ import {
   normalizeLongitude
 } from "../../assets/js/utils/formatters.js";
 import { interpolateDate } from "../../assets/js/ui/daylight-panel.js";
-import { getDevicePresence } from "../../assets/js/ui/devices-panel.js";
+import { getDevicePresence, isAppOutdated } from "../../assets/js/ui/devices-panel.js";
 import { describeDaylight } from "../../assets/js/ui/place-card.js";
 import { validatePlace } from "../../assets/js/ui/places-panel.js";
 
@@ -107,6 +107,17 @@ test("maps only devices with received locations onto the globe", () => {
   assert.equal(collection.features.length, 1);
   assert.deepEqual(collection.features[0].geometry.coordinates, [13.405, 52.52]);
   assert.equal(collection.features[0].properties.label, "Located phone");
+});
+
+test("only flags devices with an older known app version", () => {
+  assert.equal(isAppOutdated("0.2.1", "0.2.2"), true);
+  assert.equal(isAppOutdated("1.9.9", "1.10.0"), true);
+  assert.equal(isAppOutdated("1.10.0", "1.9.9"), false);
+  assert.equal(isAppOutdated("2.0.0", "1.99.99"), false);
+  assert.equal(isAppOutdated("0.2.2", "0.2.2"), false);
+  assert.equal(isAppOutdated("Unknown", "0.2.2"), false);
+  assert.equal(isAppOutdated("0.2.1", null), false);
+  assert.equal(isAppOutdated("1.0", "1.1.0"), false);
 });
 
 test("derives connected, offline, and locating device states", () => {

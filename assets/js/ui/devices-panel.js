@@ -2,6 +2,20 @@ import { formatDistance, formatRelativeTime, formatTimestamp } from "../utils/fo
 import { byId, el, setText, syncList, whileBusy } from "./dom.js?v=0.6.0";
 
 const ONLINE_WINDOW_MS = 45_000;
+const APP_VERSION = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
+
+export function isAppOutdated(installed, latest) {
+  return APP_VERSION.test(installed) && APP_VERSION.test(latest)
+    && installed.localeCompare(latest, "en", { numeric: true }) < 0;
+}
+
+function updateAppVersion(card, installed, latest) {
+  const label = APP_VERSION.test(installed) ? `Earth Tracker v${installed}` : "App version unknown";
+  setText(card.querySelector(".device__version"), label);
+  const update = card.querySelector(".device__update");
+  update.hidden = !isAppOutdated(installed, latest);
+  if (!update.hidden) setText(update, `Update to v${latest}`);
+}
 
 export function getDevicePresence(device, now = Date.now()) {
   if (device.active_request) {
@@ -41,7 +55,8 @@ export class DevicesPanel {
     byId("copy-pairing-code").addEventListener("click", () => onCopyCode(byId("pairing-code").value));
   }
 
-  render(devices) {
+  render(devices, latestVersion) {
+    setText(byId("apk-download-label"), latestVersion ? `Download app v${latestVersion}` : "Download app");
     setText(byId("devices-count"), devices.length ? String(devices.length) : "");
     const empty = byId("devices-empty");
     empty.hidden = devices.length > 0;
@@ -54,7 +69,7 @@ export class DevicesPanel {
     syncList(byId("devices-list"), devices, {
       key: (device) => device.id,
       create: (device) => this.#createCard(device.id),
-      update: (card, device) => this.#updateCard(card, device)
+      update: (card, device) => this.#updateCard(card, device, latestVersion)
     });
   }
 
@@ -86,6 +101,12 @@ export class DevicesPanel {
       "li",
       { className: "device" },
       el("div", { className: "device__head" }, el("strong"), el("span", { className: "presence" })),
+      el(
+        "p",
+        { className: "device__app" },
+        el("span", { className: "device__version", title: "Last reported app version" }),
+        el("a", { className: "device__update", href: byId("apk-download").href })
+      ),
       el("p", { className: "device__location" }),
       el("p", { className: "device__failure" }),
       el(
@@ -98,7 +119,7 @@ export class DevicesPanel {
     );
   }
 
-  #updateCard(card, device) {
+  #updateCard(card, device, latestVersion) {
     const presence = getDevicePresence(device);
     const failure = device.active_request ? null : device.latest_request?.error;
     setText(card.querySelector("strong"), device.name);
@@ -106,7 +127,8 @@ export class DevicesPanel {
     badge.dataset.state = presence.state;
     setText(badge, presence.label);
     badge.title = device.last_seen_at ? `Last connected ${formatRelativeTime(device.last_seen_at)}` : "Never connected";
-    card.title = `${device.platform_version}, app ${device.app_version}`;
+    card.title = device.platform_version;
+    updateAppVersion(card, device.app_version, latestVersion);
     setText(card.querySelector(".device__location"), describeLocation(device));
     const failureNode = card.querySelector(".device__failure");
     failureNode.hidden = !failure;

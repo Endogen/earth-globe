@@ -36,6 +36,11 @@ export class ApiClient extends EventTarget {
     return this.#request("/config");
   }
 
+  async getLatestApkVersion() {
+    const status = await this.#request("/tracking/status");
+    return status.latest_apk_version ?? null;
+  }
+
   async listPoints() {
     return this.#request("/points");
   }
