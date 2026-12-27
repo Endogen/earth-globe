@@ -16,10 +16,14 @@
     <string name="pair_device">Pair device</string>
     <string name="remove_pairing">Remove pairing from phone</string>
     <string name="reliability_setup">RELIABILITY SETUP</string>
-    <string name="permissions_need_attention">Location and notification permissions need attention.</string>
+    <string name="permissions_need_attention">Checking location and battery settings…</string>
     <string name="configure_location_access">Configure location access</string>
     <string name="allow_background_operation">Allow reliable background operation</string>
-    <string name="foreground_notification_explanation">Android always shows a persistent notification while this phone is ready. You can stop tracking from that notification or here at any time.</string>
+    <string name="connection_notification_on">To hide the ready notification, start tracking first. Then turn off “Device tracking connection” in Android settings. Tracking will continue in the background.</string>
+    <string name="connection_notification_off">The connection notification is off. This phone can still answer location requests while tracking is on.</string>
+    <string name="app_notifications_off">All Earth Tracker notifications are off. This phone can still answer location requests while tracking is on.</string>
+    <string name="connection_notification_settings">Connection notification settings</string>
+    <string name="app_notification_settings">App notification settings</string>
     <string name="connection">CONNECTION</string>
     <string name="start_tracking">Start reliable tracking</string>
     <string name="stop_tracking">Stop tracking</string>

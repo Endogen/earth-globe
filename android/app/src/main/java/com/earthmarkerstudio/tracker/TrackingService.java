@@ -35,7 +35,7 @@ public final class TrackingService extends Service {
     static final String ACTION_START = "com.earthmarkerstudio.tracker.START";
     static final String ACTION_STOP = "com.earthmarkerstudio.tracker.STOP";
 
-    private static final String CHANNEL_ID = "earth_tracker_connection";
+    static final String CHANNEL_ID = "earth_tracker_connection";
     private static final int NOTIFICATION_ID = 7301;
     private static final long FRESH_LOCATION_TIMEOUT_MS = 35_000;
     private static final long MAX_CACHED_LOCATION_AGE_MS = 5 * 60_000;
@@ -47,7 +47,7 @@ public final class TrackingService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        createNotificationChannel();
+        createNotificationChannel(getSystemService(NotificationManager.class));
         locationClient = LocationServices.getFusedLocationProviderClient(this);
     }
 
@@ -323,7 +323,7 @@ public final class TrackingService extends Service {
         }
     }
 
-    private void createNotificationChannel() {
+    static void createNotificationChannel(NotificationManager manager) {
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 "Device tracking connection",
@@ -331,10 +331,7 @@ public final class TrackingService extends Service {
         );
         channel.setDescription("Shows when this phone is ready to answer your private location requests.");
         channel.setShowBadge(false);
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        if (manager != null) {
-            manager.createNotificationChannel(channel);
-        }
+        manager.createNotificationChannel(channel);
     }
 
     private void promoteToForeground(String detail) {

@@ -2,6 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:fitsSystemWindows="true"
     android:fillViewport="true">
 
     <LinearLayout
@@ -216,15 +217,6 @@
                 android:text="@string/allow_background_operation"
                 android:textAllCaps="false"
                 android:textColor="@color/text_primary" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/foreground_notification_explanation"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -262,6 +254,25 @@
                 android:text="@string/stop_tracking"
                 android:textAllCaps="false"
                 android:textColor="@color/danger" />
+
+            <TextView
+                android:id="@+id/notification_summary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:lineSpacingExtra="2dp"
+                android:textColor="@color/text_secondary"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/notification_settings_button"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="9dp"
+                android:background="@drawable/button_secondary"
+                android:text="@string/connection_notification_settings"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

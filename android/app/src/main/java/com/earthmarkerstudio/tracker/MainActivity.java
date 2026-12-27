@@ -4,6 +4,8 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -29,7 +31,6 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
     private static final int LOCATION_PERMISSION_REQUEST = 41;
-    private static final int NOTIFICATION_PERMISSION_REQUEST = 42;
 
     private final ExecutorService networkExecutor = Executors.newSingleThreadExecutor();
 
@@ -51,6 +52,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        TrackingService.createNotificationChannel(getSystemService(NotificationManager.class));
         bindViews();
         bindActions();
         populateSavedRegistration();
@@ -191,12 +193,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
             explainBackgroundLocation();
             return;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST);
-            return;
-        }
-        Toast.makeText(this, "Location and notification access are configured.", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Location access is configured.", Toast.LENGTH_SHORT).show();
     }
 
     private void explainBackgroundLocation() {
@@ -213,8 +210,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
 
     @SuppressLint("BatteryLife")
     private void requestReliableBatteryMode() {
-        PowerManager powerManager = getSystemService(PowerManager.class);
-        if (powerManager != null && powerManager.isIgnoringBatteryOptimizations(getPackageName())) {
+        if (hasUnrestrictedBattery()) {
             Toast.makeText(this, "Battery restrictions are already disabled for Earth Tracker.", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -236,10 +232,6 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         if (!hasForegroundLocation()) {
             configureLocationPermissions();
             return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST);
         }
 
         TrackerPreferences.setServiceEnabled(this, true);
@@ -318,53 +310,64 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         }
 
         updatePermissionSummary();
+        updateNotificationSettings();
     }
 
     private void updatePermissionSummary() {
         List<String> ready = new ArrayList<>();
         List<String> missing = new ArrayList<>();
-        if (hasForegroundLocation()) {
-            ready.add("precise location");
-        } else {
-            missing.add("precise location");
-        }
-        if (hasBackgroundLocation()) {
-            ready.add("background location");
-        } else {
-            missing.add("background location");
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-            ready.add("notifications");
-        } else {
-            missing.add("notifications");
-        }
+        boolean precise = hasForegroundLocation();
+        boolean background = hasBackgroundLocation();
+        boolean batteryReady = hasUnrestrictedBattery();
+        (precise ? ready : missing).add("precise location");
+        (background ? ready : missing).add("background location");
+        (batteryReady ? ready : missing).add("unrestricted battery");
 
-        PowerManager powerManager = getSystemService(PowerManager.class);
-        boolean batteryReady = powerManager != null && powerManager.isIgnoringBatteryOptimizations(getPackageName());
-        if (batteryReady) {
-            ready.add("unrestricted battery");
-        } else {
-            missing.add("unrestricted battery");
-        }
-
-        StringBuilder summary = new StringBuilder();
+        List<String> summary = new ArrayList<>();
         if (!ready.isEmpty()) {
-            summary.append("Ready: ").append(String.join(", ", ready)).append(".");
+            summary.add("Ready: " + String.join(", ", ready) + ".");
         }
         if (!missing.isEmpty()) {
-            if (summary.length() > 0) {
-                summary.append("\n");
-            }
-            summary.append("For maximum reliability, configure: ").append(String.join(", ", missing)).append(".");
+            summary.add("For maximum reliability, configure: " + String.join(", ", missing) + ".");
         }
-        permissionSummary.setText(summary.toString());
+        permissionSummary.setText(String.join("\n", summary));
         locationPermissionButton.setText(
-                hasForegroundLocation() && hasBackgroundLocation()
+                precise && background
                         ? "Location access configured"
                         : "Configure location access"
         );
         batteryButton.setText(batteryReady ? "Background operation configured" : "Allow reliable background operation");
+    }
+
+    private void updateNotificationSettings() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        TextView summary = findViewById(R.id.notification_summary);
+        Button settings = findViewById(R.id.notification_settings_button);
+        Intent intent = new Intent().putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        if (manager.areNotificationsEnabled()) {
+            int importance = manager.getNotificationChannel(TrackingService.CHANNEL_ID).getImportance();
+            summary.setText(importance == NotificationManager.IMPORTANCE_NONE
+                    ? R.string.connection_notification_off : R.string.connection_notification_on);
+            settings.setText(R.string.connection_notification_settings);
+            intent.setAction(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_CHANNEL_ID, TrackingService.CHANNEL_ID);
+        } else {
+            summary.setText(R.string.app_notifications_off);
+            settings.setText(R.string.app_notification_settings);
+            intent.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        }
+        settings.setOnClickListener(view -> {
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException exception) {
+                openAppSettings();
+            }
+        });
+    }
+
+    private boolean hasUnrestrictedBattery() {
+        PowerManager manager = getSystemService(PowerManager.class);
+        return manager != null && manager.isIgnoringBatteryOptimizations(getPackageName());
     }
 
     private boolean hasForegroundLocation() {

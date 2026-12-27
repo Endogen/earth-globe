@@ -26,7 +26,7 @@ A private, self-hosted globe for placing and managing points, locating your own 
 - authenticated workspace access with expiring HttpOnly sessions, hashed device credentials, revocation, and SQLite tracking history
 - searchable saved points, visible request failures, and keyboard-friendly editor navigation
 - cached point reads, cross-process write locks, and map rendering that pauses when hidden
-- a sideloadable Android companion with a visible foreground connection and durable result retries
+- a sideloadable Android companion with a foreground service and durable result retries
 - Python API tests, JavaScript unit tests, and Android JVM tests
 
 ## Stack
@@ -96,7 +96,7 @@ To expose the app beyond your machine, choose the host and network controls deli
 
 ## Private Android tracking
 
-The Android app does not collect location continuously. It keeps a visible foreground connection to the server, waits for an authenticated request, requests one high-accuracy fix, saves the result to a durable on-device outbox, and retries the upload until the server acknowledges it. The server also redelivers commands that were not completed.
+Earth Tracker runs on a standard, unrooted Android phone. Once you start tracking, you can close the app screen. A foreground service keeps the connection to your server open. It requests one high-accuracy location fix only when the website asks, saves the result to a durable on-device outbox, and retries the upload until the server acknowledges it. The server also redelivers commands that were not completed.
 
 ### 1. Build the APK
 
@@ -140,10 +140,18 @@ Then:
 2. In Devices, choose Pair a phone and create a one-time pairing code.
 3. Install and open Earth Tracker on the phone.
 4. Enter the server base address, device name, and pairing code.
-5. Grant precise location, choose Allow all the time, allow notifications, and disable battery restrictions for Earth Tracker.
-6. Press Start reliable tracking and leave the persistent ready notification enabled.
+5. Grant precise location, choose Allow all the time, and disable battery restrictions for Earth Tracker.
+6. Press Start reliable tracking. You can stop the service from the app at any time.
 
 The pairing code is valid once for ten minutes. Location requests also remain queued for ten minutes if the phone is temporarily offline. A location captured before a timeout is still accepted when the durable outbox reconnects later. The resulting device credential is stored only in the app's private storage, excluded from Android backup and device transfer, and represented on the server only by its SHA-256 hash. Unpairing from the website revokes the credential and deletes that device's location history.
+
+### Hide the ready notification
+
+Start tracking first. Android can turn the channel back on the first time the service runs. Once tracking is running, open Earth Tracker → Connection → **Connection notification settings** and turn off **Device tracking connection**. Leave app notifications enabled so future prompts can use a separate channel. This setting also hides the Stop button on the notification. Use **Stop tracking** in the app instead.
+
+On Android 13 and later, new installs start with all notifications off. If you see **App notification settings**, the ready notification is already hidden. You can enable app notifications there, then return to Earth Tracker to manage the connection channel separately.
+
+Android requires the foreground service to post a notification even when you hide it. Android can still show Earth Tracker in **Active apps** and indicate when location is in use.
 
 ### Reliability limits
 
