@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "earth-globe",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "uvicorn", "earth_globe_demo.main:app", "--host", "127.0.0.1", "--port", "8132", "--reload"],
+      "port": 8132
+    }
+  ]
+}
