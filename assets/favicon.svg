@@ -1,16 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Earth Marker Studio">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Earth Marker Studio">
   <defs>
-    <linearGradient id="bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#17344d"/>
-      <stop offset="1" stop-color="#0a1421"/>
+    <linearGradient id="west" x1="12" y1="25" x2="30" y2="66" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#64F5D0"/>
+      <stop offset="1" stop-color="#17B3D7"/>
     </linearGradient>
-    <linearGradient id="ring" x1="16" y1="14" x2="48" y2="50" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#69d5ff"/>
-      <stop offset="1" stop-color="#ff9b67"/>
+    <linearGradient id="north" x1="32" y1="17" x2="59" y2="61" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#AAFFDF"/>
+      <stop offset="1" stop-color="#37E1F7"/>
+    </linearGradient>
+    <linearGradient id="east" x1="46" y1="13" x2="70" y2="45" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#75F4E3"/>
+      <stop offset="1" stop-color="#21BAF3"/>
+    </linearGradient>
+    <linearGradient id="dusk" x1="20" y1="70" x2="49" y2="92" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#41D4FF"/>
+      <stop offset="1" stop-color="#306AF4"/>
+    </linearGradient>
+    <linearGradient id="south" x1="47" y1="61" x2="64" y2="87" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4ADFFF"/>
+      <stop offset="1" stop-color="#1B80FF"/>
+    </linearGradient>
+    <linearGradient id="horizon" x1="73" y1="43" x2="86" y2="80" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#32B5FF"/>
+      <stop offset="1" stop-color="#414FE6"/>
+    </linearGradient>
+    <linearGradient id="marker" x1="74" y1="13" x2="84" y2="33" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFDB7C"/>
+      <stop offset="1" stop-color="#FF7747"/>
+    </linearGradient>
+    <linearGradient id="space" x1="10" y1="0" x2="73" y2="100" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#213F58"/>
+      <stop offset="1" stop-color="#091526"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="18" fill="url(#bg)"/>
-  <circle cx="32" cy="32" r="18" fill="none" stroke="url(#ring)" stroke-width="4"/>
-  <path d="M14 32h36M32 14c6 6 9 12 9 18s-3 12-9 18c-6-6-9-12-9-18s3-12 9-18Z" fill="none" stroke="#dff7ff" stroke-width="2" stroke-linecap="round" opacity=".8"/>
-  <circle cx="42" cy="23" r="4" fill="#ff9b67" stroke="#fff3e9" stroke-width="2"/>
+  <rect width="100" height="100" rx="26" fill="url(#space)"/>
+  <path fill="url(#west)" d="M24.9 20.6 A39 39 0 0 0 11.9 66.7 C18.1 67 24.6 66.5 30.8 65.1 C23 50.8 19.8 33.4 24.9 20.6Z"/>
+  <path fill="url(#north)" d="M31.6 16.6 C24.3 27.1 26.6 46.7 36.6 63.8 C46.3 60.8 56.3 56 64 50.6 C57.3 32.5 43.9 17.6 31.6 16.6Z"/>
+  <path fill="url(#east)" d="M38.5 14.2 A39 39 0 0 1 65.2 17 A15 15 0 0 0 78.1 38 Q74 42.8 68.9 46.9 C62.9 31.7 51.5 18.1 38.5 14.2Z"/>
+  <path fill="url(#dusk)" d="M14.6 72.1 A39 39 0 0 0 57.6 89.8 C48.5 87.1 40.2 79.7 34 70.4 Q24.2 72.6 14.6 72.1Z"/>
+  <path fill="url(#south)" d="M40 69 C47.6 79.7 57.4 87.7 64.5 87.3 C69.4 81.2 69.9 68.2 66.1 56.5 Q54 65.1 40 69Z"/>
+  <path fill="url(#horizon)" d="M71 52.7 C74.2 63.5 74.6 74.5 71.2 83.3 A39 39 0 0 0 84.1 37.2 Q79 46.3 71 52.7Z"/>
+  <circle cx="79" cy="23" r="10.5" fill="url(#marker)"/>
 </svg>
