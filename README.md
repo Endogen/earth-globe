@@ -149,6 +149,16 @@ Then:
 
 The pairing code is valid once for ten minutes. Location requests also remain queued for ten minutes if the phone is temporarily offline. A location captured before a timeout is still accepted when the durable outbox reconnects later. The resulting device credential is stored only in the app's private storage, excluded from Android backup and device transfer, and represented on the server only by its SHA-256 hash. Unpairing from the website revokes the credential and deletes that device's location history.
 
+### App updates
+
+Install [v0.2.3 or later](https://github.com/Endogen/earth-globe/releases/latest/download/earth-tracker.apk) manually once to get update alerts. In Earth Tracker, scroll to **App updates**. If alerts are off, tap **Enable update alerts** and allow notifications. Keep the **App updates** channel enabled. You can turn off **Device tracking connection** separately.
+
+Android schedules a check about every six hours when a network is available. Checks can run while tracking is off. Earth Tracker contacts GitHub directly without sending your device token, server address or location. Android may defer checks to save battery. Use **Check for updates** at any time, including after dismissing an alert.
+
+Tap an alert to download the APK from the indicated GitHub release. Earth Tracker checks the file size, SHA-256 digest, package name, version and signing certificate. Android asks you to confirm **Update**. The first time, Android may ask you to open **Settings** and allow installs from Earth Tracker. You can revoke this permission after installation.
+
+For self-built APKs, use your original signing key to build updates. An APK signed with a different key cannot update your installation.
+
 ### Hide the ready notification
 
 Start tracking first. Android can turn the channel back on the first time the service runs. Once tracking is running, open Earth Tracker → Connection → **Connection notification settings** and turn off **Device tracking connection**. Leave app notifications enabled so future prompts can use a separate channel. This setting also hides the Stop button on the notification. Use **Stop tracking** in the app instead.

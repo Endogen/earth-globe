@@ -53,6 +53,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         TrackingService.createNotificationChannel(getSystemService(NotificationManager.class));
+        UpdateJob.schedule(this);
         bindViews();
         bindActions();
         populateSavedRegistration();
@@ -114,6 +115,8 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         batteryButton.setOnClickListener(view -> requestReliableBatteryMode());
         startButton.setOnClickListener(view -> startTracking());
         stopButton.setOnClickListener(view -> stopTracking());
+        findViewById(R.id.check_updates).setOnClickListener(view ->
+                startActivity(new Intent(this, UpdateActivity.class)));
     }
 
     private void populateSavedRegistration() {
@@ -343,17 +346,29 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         NotificationManager manager = getSystemService(NotificationManager.class);
         TextView summary = findViewById(R.id.notification_summary);
         Button settings = findViewById(R.id.notification_settings_button);
-        Intent intent = new Intent().putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        configureNotificationButton(settings, manager, TrackingService.CHANNEL_ID);
+        Button alerts = findViewById(R.id.update_notifications);
+        alerts.setText(UpdateJob.alertsEnabled(manager) ? R.string.update_alerts_on : R.string.update_alerts_off);
+        configureNotificationButton(alerts, manager, UpdateJob.CHANNEL);
+        TextView version = findViewById(R.id.update_summary);
+        version.setText(getString(R.string.update_summary, BuildConfig.VERSION_NAME));
         if (manager.areNotificationsEnabled()) {
             int importance = manager.getNotificationChannel(TrackingService.CHANNEL_ID).getImportance();
             summary.setText(importance == NotificationManager.IMPORTANCE_NONE
                     ? R.string.connection_notification_off : R.string.connection_notification_on);
             settings.setText(R.string.connection_notification_settings);
-            intent.setAction(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
-            intent.putExtra(Settings.EXTRA_CHANNEL_ID, TrackingService.CHANNEL_ID);
         } else {
             summary.setText(R.string.app_notifications_off);
             settings.setText(R.string.app_notification_settings);
+        }
+    }
+
+    private void configureNotificationButton(Button settings, NotificationManager manager, String channel) {
+        Intent intent = new Intent().putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        if (manager.areNotificationsEnabled()) {
+            intent.setAction(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_CHANNEL_ID, channel);
+        } else {
             intent.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
         }
         settings.setOnClickListener(view -> {
@@ -388,6 +403,6 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     private void setServiceMessage(String title, String detail, int colorResource) {
         serviceState.setText(title);
         serviceState.setTextColor(getColor(colorResource));
-        serviceDetail.setText(detail == null || detail.isBlank() ? "No additional details." : detail);
+        serviceDetail.setText(detail == null || detail.trim().isEmpty() ? "No additional details." : detail);
     }
 }

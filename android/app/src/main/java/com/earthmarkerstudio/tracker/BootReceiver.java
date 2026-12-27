@@ -12,6 +12,7 @@ public final class BootReceiver extends BroadcastReceiver {
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction()))) {
             return;
         }
+        UpdateJob.schedule(context);
         if (!TrackerPreferences.isServiceEnabled(context) || !TrackerPreferences.registration(context).isComplete()) {
             return;
         }

@@ -10,8 +10,8 @@ android {
         applicationId = "com.earthmarkerstudio.tracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.2.3"
     }
 
     buildTypes {
@@ -32,6 +32,8 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.9.0")
     implementation("com.google.android.gms:play-services-location:21.4.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250107")
 }

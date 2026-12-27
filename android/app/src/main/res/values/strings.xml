@@ -27,4 +27,20 @@
     <string name="connection">CONNECTION</string>
     <string name="start_tracking">Start reliable tracking</string>
     <string name="stop_tracking">Stop tracking</string>
+    <string name="app_updates">App updates</string>
+    <string name="update_summary">Installed version %1$s. Allow update alerts to check GitHub periodically, even when tracking is off.</string>
+    <string name="update_alerts_on">Update alerts on · Manage</string>
+    <string name="update_alerts_off">Enable update alerts</string>
+    <string name="check_updates">Check for updates</string>
+    <string name="update_available">Earth Tracker v%1$s is available</string>
+    <string name="update_tap">Tap to download from GitHub and review the update in Android.</string>
+    <string name="checking_update">Checking GitHub for updates…</string>
+    <string name="up_to_date">Earth Tracker v%1$s is up to date.</string>
+    <string name="download_update">Download update</string>
+    <string name="downloading_update">Downloading and verifying v%1$s. Android will ask you to confirm installation.</string>
+    <string name="check_failed">Could not check GitHub for a release. Try again later.</string>
+    <string name="download_failed">Could not download or verify this update. Your installed app is unchanged.</string>
+    <string name="install_failed">Android could not open the installer. Check whether this phone allows app installation.</string>
+    <string name="retry_update">Try again</string>
+    <string name="close_update">Close</string>
 </resources>
